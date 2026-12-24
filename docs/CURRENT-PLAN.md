@@ -36,7 +36,9 @@ NB-01 (详细设计·当前) ──▶ NB-02 (核心工程/收发/媒体/Outbox)
 
 ## NB-02：工程骨架、公共消息收发、媒体处理与 Outbox 引擎
 
-- **当前状态**：`READY_FOR_CLOUD_BUILD`（本地代码、D1 迁移 0001–0003、静态检查、类型校验及 10 项单元/D1 集成测试已全部通过；`dev` 分支已准备推送，待用户完成 `nexbot-db` 迁移并授权合并 `main` 后触发 `nexbot` 云端构建验收）
+- **当前状态**：**`DONE`（已验收关闭，2026-12-24）**
+  - 本地验证：Node `v22.23.4` / npm `10.9.9`，`npm ci --offline && npm run check` 全绿（lint 0 错、typecheck 0 错、4 测试文件 10 用例全通过）。
+  - 云端验收：合并至 `main`（Commit `f887552bb88936971eec7aa9ba922917b4514b24`），Cloudflare Workers Builds 自动构建部署至 `https://nexbot.miozen.workers.dev` 成功；`nexbot-db`（`5a0bd971-1841-4df5-a59a-5a59ee0ba8f8`）完成 `0001–0003` 迁移；在线首页与 `/api/v1/health` 实测返回 `ok`、`production · 0.1.0`、`connected / compatible (3 / 3)`。
 - **开发目标**：初始化 NexBot Worker 工程骨架、D1 迁移（0001–0003）、统一 `TelegramApiClient`、加密凭据管理、媒体代理与 D1 Outbox 状态机。
 - **授权范围**：仅编写 NexBot 后端核心代码与单元/集成测试；不修改 NexSub，不建生产云资源。
 - **前置依赖**：NB-01 审阅通过并批准进入 NB-02。

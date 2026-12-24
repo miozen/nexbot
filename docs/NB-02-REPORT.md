@@ -2,7 +2,7 @@
 
 - 报告日期：2026-12-24
 - 执行阶段：NB-02（基础工程初始化与公共通信核心开发）
-- 最终裁决：**`READY_FOR_CLOUD_BUILD`**（本地代码与自动化测试已全部通过，待用户审阅确认后执行 Git 提交推送及真实 Cloudflare Workers 云端构建验收）
+- 最终裁决：**`PASSED`（NB-02 已完成云端构建与在线运行验收并正式关闭）**
 
 ---
 
@@ -169,8 +169,14 @@
 
 ---
 
-## 13. 本轮裁决
+## 13. 云端构建验收结果与最终裁决
 
-### 裁决结论：**`READY_FOR_CLOUD_BUILD`**
+### 云端实机验收记录（2026-12-24）
+- **部署提交**：`main` 分支 `f887552bb88936971eec7aa9ba922917b4514b24`（Cloudflare Workers Builds 自动构建 `nodejs@22.23.4` + `npm ci` + `vite build` + `wrangler deploy` 全程成功）。
+- **数据库迁移**：`nexbot-db`（`5a0bd971-1841-4df5-a59a-5a59ee0ba8f8`）已按序完成 `0001`～`0003` 迁移，校验 `schema_version = 3, runtime_epoch = 1, maintenance_mode = 0`。
+- **在线运行验证**：访问 `https://nexbot.miozen.workers.dev/` 与 `/api/v1/health`，确认返回 `status: ok`、`production · 0.1.0`、`connected / compatible (3 / 3)`、当前主用机器人 `未配置`，NexBot A 方案图标及基础壳渲染正常；Secrets `NEXBOT_CREDENTIALS_KEY` 与 `ADMIN_BOOTSTRAP_SECRET` 已就绪。
+- **排障备忘**：在控制台添加 Secrets 时曾短暂触发旧版本脚本回退（返回 `Hello world`），通过重跑 Git 构建（配合 `wrangler.jsonc` 中 `keep_vars: true`）后已彻底恢复且保留 Secrets。
 
-本地 NB-02 全部基础工程、D1 迁移、公共通信核心代码与 10 项单元/D1 集成测试均已通过（`lint` / `typecheck` / `test` 全绿），已完全满足提交 `dev` 并进行真实 Cloudflare Workers 云端构建验收的条件。现按阶段门禁停止，等待用户与设计方审阅确认。
+### 最终裁决：**`PASSED`（NB-02 正式关闭）**
+
+NB-02 全部开发、本地自动化测试、D1 远程迁移、Cloudflare Git 云端构建与在线运行验收已闭环。下一阶段为 **NB-03（待用户授权启动）**。
