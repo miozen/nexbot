@@ -2,7 +2,7 @@
 
 - 报告日期：2026-12-24
 - 执行阶段：NB-03（双向消息路由、私聊话题、`/api/gw/v1/*` 服务接入协议与私人联络）
-- 当前状态：**`LOCAL_VERIFIED`（本地自动化测试全绿；待提交推送、D1 `0004` 远程迁移、Cloudflare 云端构建验收及 SUP-05 私聊话题实机核验）**
+- 当前状态：**`PASSED_WITH_LIMITATIONS`（本地测试与 Cloudflare 云端构建/运行验收均已通过；SUP-05 私聊话题实机验证待提供测试机器人后补测）**
 
 ---
 
@@ -79,11 +79,13 @@
 
 ---
 
-## 5. 未执行项与后续验收步骤
+## 5. 云端构建验收结果与未执行项
 
-1. **云端构建与远程 D1 迁移（未执行）**：
-   - 待用户确认后提交并推送 `dev` 分支；
-   - 在合并 `main` 触发 Cloudflare Workers Builds 前，需先在 Cloudflare D1 控制台对 `nexbot-db` 执行 `migrations/0004_routing_callbacks_contact.sql`，再合并 `main` 验证 `/api/v1/health` 返回 `schema: compatible (4 / 4)`。
-2. **SUP-05 私聊话题实机验证（未执行）**：
-   - 本地 Vitest 模拟 `TelegramTransport` 不能替代真实 Telegram 私聊话题实机行为；
-   - 如需在 NB-03 闭环 SUP-05，需由用户提供 1 个已在 `@BotFather` 开启 Threaded Mode 的**测试机器人**（绝不使用生产凭据）进行实机验证，并记录验证结果。
+### 5.1 云端实机验收记录（2026-12-24）
+- **部署提交**：`main` 分支 `4bcae318217e4c6dcaccca29a46de3cae5c76a08`（Cloudflare Workers Builds 自动构建成功）。
+- **数据库迁移**：`nexbot-db` 已执行 `migrations/0004_routing_callbacks_contact.sql`，核验返回 `schema_version = 4, runtime_epoch = 1, maintenance_mode = 0`。
+- **在线运行验证**：访问 `https://nexbot.miozen.workers.dev/`，确认返回 `status: ok`、`production · 0.1.0`、`connected / compatible (4 / 4)`、当前主用机器人 `未配置`。
+- **排障记录**：首次构建后因 `wrangler.jsonc` 启用了 `keep_vars: true` 且控制台残留了旧明文变量 `EXPECTED_SCHEMA_VERSION=3`，页面短暂显示 `degraded / incompatible (4 / 3)`；在 Cloudflare Dashboard 更新 `EXPECTED_SCHEMA_VERSION=4` 并重新构建后恢复 `ok / compatible (4 / 4)`。
+
+### 5.2 未执行项（限制声明）
+- **SUP-05 私聊话题实机验证（未执行）**：当前尚未接入真实测试机器人（未验证真实 Telegram `@BotFather` Threaded Mode 下的 `createForumTopic` 与客户端呈现）；后续可在提供测试机器人后（或 NB-04 后台可自助配置机器人后）完成实机验证并补录结果。

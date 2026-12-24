@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { evaluateSchemaCompatibility } from "../../domain/system/schema";
 import type { HealthStatusData, SchemaHealthState } from "../../shared/api";
+import { registerAdminRoutes } from "../admin/routes";
 import { readInstallationState } from "../db/installation";
 import { resolveRuntimeConfig, type WorkerBindings } from "../env";
 import type { ServiceFetchFn } from "../gateway/dispatcher";
@@ -147,6 +148,9 @@ export function createApp(options?: {
       200,
     );
   });
+
+  // Admin Console API (/api/v1/*)
+  registerAdminRoutes(app, { transport: options?.transport });
 
   // Gateway service integration API (/api/gw/v1/*)
   registerGatewayRoutes(app, { transport: options?.transport });

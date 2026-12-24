@@ -1,0 +1,167 @@
+<script setup lang="ts">
+import { onMounted, ref } from "vue";
+import { apiRequest } from "../api/client";
+
+interface ContactItem {
+  id: string;
+  bot_id: string;
+  visitor_tg_user_id: string;
+  visitor_username: string | null;
+  visitor_display_name: string;
+  admin_topic_id: string | null;
+  is_blocked: number;
+  blocked_reason: string | null;
+  last_active_at: string;
+}
+
+const emit = defineEmits<{
+  notify: [kind: "ok" | "warn" | "err", message: string];
+}>();
+
+const contactEnabled = ref(true);
+const perMin = ref(6);
+const perHour = ref(30);
+const contacts = ref<ContactItem[]>([]);
+const busy = ref(false);
+
+async function load(): Promise<void> {
+  try {
+    const res = await apiRequest<{
+      settings: {
+        contactEnabled: boolean;
+        contactRateLimitPerMin: number;
+        contactRateLimitPerHour: number;
+      };
+      contacts: ContactItem[];
+    }>("/api/v1/contacts");
+    contactEnabled.value = res.settings.contactEnabled;
+    perMin.value = res.settings.contactRateLimitPerMin;
+    perHour.value = res.settings.contactRateLimitPerHour;
+    contacts.value = res.contacts;
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "加载私人联络失败");
+  }
+}
+
+async function saveSettings(): Promise<void> {
+  busy.value = true;
+  try {
+    await apiRequest("/api/v1/contacts/settings", {
+      method: "PATCH",
+      body: {
+        contactEnabled: contactEnabled.value,
+        contactRateLimitPerMin: Number(perMin.value) || 6,
+        contactRateLimitPerHour: Number(perHour.value) || 30,
+      },
+    });
+    emit("notify", "ok", "已保存私人联络开关与限流配置。");
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "保存失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function toggleBlock(item: ContactItem): Promise<void> {
+  busy.value = true;
+  try {
+    await apiRequest(`/api/v1/contacts/${item.id}/block`, {
+      method: "POST",
+      body: {
+        blocked: item.is_blocked !== 1,
+        reason: item.is_blocked !== 1 ? "管理员手动拉黑" : undefined,
+      },
+    });
+    emit("notify", "ok", item.is_blocked === 1 ? "已解除拉黑。" : "已拉黑该访客。");
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "操作失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+onMounted(() => {
+  void load();
+});
+</script>
+
+<template>
+  <div class="stack">
+    <header class="card-header">
+      <div>
+        <h2 class="title">私人联络</h2>
+        <p class="subtitle">访客独立话题映射、全局开关、基础限流与黑名单（不长期存储聊天正文）</p>
+      </div>
+      <button class="button button-ghost" type="button" @click="load">刷新</button>
+    </header>
+
+    <section class="card stack">
+      <h3 class="section-title">全局开关与限流阈值</h3>
+      <form class="form-grid" @submit.prevent="saveSettings">
+        <label class="checkbox-row">
+          <input v-model="contactEnabled" type="checkbox" />
+          <span>允许非管理员访客通过机器人联络管理员</span>
+        </label>
+        <label class="field">
+          <span>单访客每分钟上限</span>
+          <input v-model.number="perMin" type="number" min="1" />
+        </label>
+        <label class="field">
+          <span>单访客每小时上限</span>
+          <input v-model.number="perHour" type="number" min="1" />
+        </label>
+        <div class="row" style="align-items: flex-end">
+          <button class="button" type="submit" :disabled="busy">保存配置</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card stack">
+      <h3 class="section-title">访客会话映射（{{ contacts.length }}）</h3>
+      <p v-if="contacts.length === 0" class="notice">暂无访客联络记录。</p>
+      <div v-else class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>访客</th>
+              <th>Telegram ID</th>
+              <th>管理员话题 ID</th>
+              <th>最后活跃 (UTC)</th>
+              <th>状态</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="c in contacts" :key="c.id">
+              <td>
+                <strong>{{ c.visitor_display_name || "未命名" }}</strong>
+                <span v-if="c.visitor_username" class="notice"> (@{{ c.visitor_username }})</span>
+              </td>
+              <td><code>{{ c.visitor_tg_user_id }}</code></td>
+              <td><code>{{ c.admin_topic_id ?? "普通私聊" }}</code></td>
+              <td>{{ c.last_active_at.slice(0, 19).replace("T", " ") }}</td>
+              <td>
+                <span class="badge" :class="c.is_blocked ? 'badge-err' : 'badge-ok'">
+                  {{ c.is_blocked ? "已拉黑" : "正常" }}
+                </span>
+              </td>
+              <td>
+                <button
+                  class="button button-sm"
+                  :class="c.is_blocked ? 'button-ghost' : 'button-danger'"
+                  type="button"
+                  :disabled="busy"
+                  @click="toggleBlock(c)"
+                >
+                  {{ c.is_blocked ? "解除拉黑" : "拉黑" }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</template>

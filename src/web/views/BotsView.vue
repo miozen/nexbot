@@ -1,0 +1,394 @@
+<script setup lang="ts">
+import { onMounted, ref } from "vue";
+import type { BotRole, BotSummary } from "@shared/api";
+import { apiRequest } from "../api/client";
+
+interface SwitchLog {
+  id: string;
+  fromBotId: string | null;
+  toBotId: string;
+  result: string;
+  note: string | null;
+  createdAt: string;
+}
+
+interface PrecheckItem {
+  key: string;
+  label: string;
+  severity: "blocking" | "warning" | "info";
+  passed: boolean;
+  detail: string;
+}
+
+interface PrecheckData {
+  canSwitch: boolean;
+  targetBot: BotSummary;
+  currentBot: BotSummary | null;
+  pendingJobsOnCurrentBot: number;
+  unknownJobsOnCurrentBot: number;
+  checks: PrecheckItem[];
+}
+
+const emit = defineEmits<{
+  notify: [kind: "ok" | "warn" | "err", message: string];
+  changed: [];
+}>();
+
+const bots = ref<BotSummary[]>([]);
+const switchLogs = ref<SwitchLog[]>([]);
+const loading = ref(true);
+
+// Register bot form
+const showAddModal = ref(false);
+const formBotKey = ref("");
+const formDisplayName = ref("");
+const formRole = ref<BotRole>("primary");
+const formToken = ref("");
+const formActivate = ref(true);
+const busy = ref(false);
+
+// Switch precheck modal
+const precheckData = ref<PrecheckData | null>(null);
+const switchNote = ref("");
+
+async function load(): Promise<void> {
+  loading.value = true;
+  try {
+    const res = await apiRequest<{ bots: BotSummary[]; switchLogs: SwitchLog[] }>("/api/v1/bots");
+    bots.value = res.bots;
+    switchLogs.value = res.switchLogs;
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "加载机器人列表失败");
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function addBot(): Promise<void> {
+  busy.value = true;
+  try {
+    await apiRequest("/api/v1/bots", {
+      method: "POST",
+      body: {
+        botKey: formBotKey.value,
+        displayName: formDisplayName.value,
+        role: formRole.value,
+        botToken: formToken.value,
+        activate: formActivate.value,
+      },
+    });
+    showAddModal.value = false;
+    formBotKey.value = "";
+    formDisplayName.value = "";
+    formToken.value = "";
+    emit("notify", "ok", "机器人已加密登记，请执行连通检测并注册 Webhook。");
+    await load();
+    emit("changed");
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "登记失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function probeBot(bot: BotSummary, registerWebhook: boolean): Promise<void> {
+  busy.value = true;
+  try {
+    await apiRequest(`/api/v1/bots/${bot.id}/probe`, {
+      method: "POST",
+      body: {
+        registerWebhook,
+        publicOrigin: window.location.origin,
+      },
+    });
+    emit(
+      "notify",
+      "ok",
+      registerWebhook ? `已探测 ${bot.displayName} 并注册 Webhook。` : `已更新 ${bot.displayName} 状态。`,
+    );
+    await load();
+    emit("changed");
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "探测失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function toggleDisabled(bot: BotSummary): Promise<void> {
+  busy.value = true;
+  try {
+    const nextStatus = bot.status === "disabled" ? "standby" : "disabled";
+    await apiRequest(`/api/v1/bots/${bot.id}/status`, {
+      method: "POST",
+      body: { status: nextStatus },
+    });
+    emit("notify", "ok", `已将 ${bot.displayName} 置为 ${nextStatus}`);
+    await load();
+    emit("changed");
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "更新状态失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function openSwitchPrecheck(bot: BotSummary): Promise<void> {
+  busy.value = true;
+  try {
+    precheckData.value = await apiRequest<PrecheckData>(
+      `/api/v1/bots/${bot.id}/switch/precheck`,
+      { method: "POST" },
+    );
+    switchNote.value = "";
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "执行切换预检失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function confirmSwitch(isRollback: boolean): Promise<void> {
+  if (!precheckData.value) return;
+  busy.value = true;
+  try {
+    await apiRequest(`/api/v1/bots/${precheckData.value.targetBot.id}/switch/execute`, {
+      method: "POST",
+      body: { isRollback, note: switchNote.value || undefined },
+    });
+    emit("notify", "ok", isRollback ? "已回滚主用机器人。" : "全局手动切换主用机器人成功。");
+    precheckData.value = null;
+    await load();
+    emit("changed");
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "切换失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+onMounted(() => {
+  void load();
+});
+</script>
+
+<template>
+  <div class="stack">
+    <header class="card-header">
+      <div>
+        <h2 class="title">机器人</h2>
+        <p class="subtitle">多机器人 AES-GCM 凭据管理、Webhook 探测与全局手动切换（NB-D18）</p>
+      </div>
+      <div class="actions-row">
+        <button class="button" type="button" @click="showAddModal = true">
+          + 登记机器人
+        </button>
+      </div>
+    </header>
+
+    <section class="card stack">
+      <p v-if="loading" class="notice">加载中...</p>
+      <p v-else-if="bots.length === 0" class="notice">尚未登记机器人，请点击右上角「登记机器人」。</p>
+      <div v-else class="stack">
+        <article v-for="bot in bots" :key="bot.id" class="list-item">
+          <div class="stack" style="gap: 0.25rem">
+            <div class="row">
+              <strong>{{ bot.displayName }}</strong>
+              <code>{{ bot.botKey }}</code>
+              <span
+                class="badge"
+                :class="
+                  bot.status === 'active'
+                    ? 'badge-ok'
+                    : bot.status === 'standby'
+                      ? 'badge-warn'
+                      : 'badge-err'
+                "
+              >
+                {{ bot.status }}
+              </span>
+              <span class="badge badge-muted">{{ bot.role }}</span>
+              <span v-if="bot.hasTopicsEnabled" class="badge badge-ok">私聊话题已开</span>
+            </div>
+            <p class="notice">
+              @{{ bot.tgUsername ?? "未探测" }} · Token: <code>{{ bot.botTokenHint ?? "****" }}</code> ·
+              Webhook: {{ bot.webhookUrl ? "已注册" : "未注册" }}
+            </p>
+          </div>
+
+          <div class="actions-row">
+            <button
+              class="button button-ghost button-sm"
+              type="button"
+              :disabled="busy"
+              @click="probeBot(bot, false)"
+            >
+              连通探测
+            </button>
+            <button
+              class="button button-ghost button-sm"
+              type="button"
+              :disabled="busy"
+              @click="probeBot(bot, true)"
+            >
+              注册 Webhook
+            </button>
+            <button
+              v-if="bot.status === 'standby'"
+              class="button button-sm"
+              type="button"
+              :disabled="busy"
+              @click="openSwitchPrecheck(bot)"
+            >
+              切换为主用
+            </button>
+            <button
+              v-if="bot.status !== 'active'"
+              class="button button-danger button-sm"
+              type="button"
+              :disabled="busy"
+              @click="toggleDisabled(bot)"
+            >
+              {{ bot.status === "disabled" ? "恢复备用" : "停用" }}
+            </button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section v-if="switchLogs.length > 0" class="card stack">
+      <h3 class="section-title">主备切换历史</h3>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>时间 (UTC)</th>
+              <th>原 Bot</th>
+              <th>目标 Bot</th>
+              <th>结果</th>
+              <th>备注</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="log in switchLogs" :key="log.id">
+              <td>{{ log.createdAt.slice(0, 19).replace("T", " ") }}</td>
+              <td><code>{{ log.fromBotId ?? "none" }}</code></td>
+              <td><code>{{ log.toBotId }}</code></td>
+              <td>
+                <span
+                  class="badge"
+                  :class="log.result === 'failed' ? 'badge-err' : 'badge-ok'"
+                >
+                  {{ log.result }}
+                </span>
+              </td>
+              <td>{{ log.note ?? "-" }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Add Bot Modal -->
+    <div v-if="showAddModal" class="modal-backdrop" @click.self="showAddModal = false">
+      <div class="modal-dialog stack">
+        <h3 class="section-title">登记机器人</h3>
+        <form class="stack" @submit.prevent="addBot">
+          <div class="form-grid">
+            <label class="field">
+              <span>botKey（Webhook 路径标识）</span>
+              <input v-model="formBotKey" required placeholder="例如 main 或 backup" />
+            </label>
+            <label class="field">
+              <span>显示名称</span>
+              <input v-model="formDisplayName" required placeholder="例如 NexBot Primary" />
+            </label>
+          </div>
+          <label class="field">
+            <span>角色</span>
+            <select v-model="formRole">
+              <option value="primary">primary（主用）</option>
+              <option value="backup">backup（备用）</option>
+              <option value="other">other（其他）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Telegram Bot Token（AES-GCM 加密落盘，绝不回显明文）</span>
+            <input v-model="formToken" type="password" required placeholder="123456789:AA..." />
+          </label>
+          <label class="checkbox-row">
+            <input v-model="formActivate" type="checkbox" />
+            <span>登记后立即设为主用机器人</span>
+          </label>
+          <div class="actions-row">
+            <button class="button" type="submit" :disabled="busy">确认登记</button>
+            <button class="button button-ghost" type="button" @click="showAddModal = false">
+              取消
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- 5-Item Precheck & Manual Switch Modal -->
+    <div v-if="precheckData" class="modal-backdrop" @click.self="precheckData = null">
+      <div class="modal-dialog stack">
+        <h3 class="section-title">
+          全局手动切换预检 → {{ precheckData.targetBot.displayName }}
+        </h3>
+        <p class="notice">
+          旧主用：<code>{{ precheckData.currentBot?.botKey ?? "无" }}</code> → 新主用：
+          <code>{{ precheckData.targetBot.botKey }}</code>
+        </p>
+
+        <div class="stack">
+          <div v-for="c in precheckData.checks" :key="c.key" class="card-subtle stack" style="gap: 0.25rem">
+            <div class="row">
+              <span
+                class="badge"
+                :class="
+                  c.passed
+                    ? 'badge-ok'
+                    : c.severity === 'blocking'
+                      ? 'badge-err'
+                      : 'badge-warn'
+                "
+              >
+                {{ c.passed ? "通过" : c.severity === "blocking" ? "阻断" : "告警" }}
+              </span>
+              <strong>{{ c.label }}</strong>
+            </div>
+            <p class="notice">{{ c.detail }}</p>
+          </div>
+        </div>
+
+        <label class="field">
+          <span>切换备注（可选）</span>
+          <input v-model="switchNote" placeholder="例如 主机器人限流，人工切至备用" />
+        </label>
+
+        <div class="actions-row">
+          <button
+            class="button"
+            type="button"
+            :disabled="busy || !precheckData.canSwitch"
+            @click="confirmSwitch(false)"
+          >
+            确认执行切换
+          </button>
+          <button
+            class="button button-warn"
+            type="button"
+            :disabled="busy || !precheckData.canSwitch"
+            @click="confirmSwitch(true)"
+          >
+            作为回滚切回
+          </button>
+          <button class="button button-ghost" type="button" @click="precheckData = null">
+            取消
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

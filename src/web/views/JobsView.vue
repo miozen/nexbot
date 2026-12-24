@@ -1,0 +1,299 @@
+<script setup lang="ts">
+import { onMounted, ref } from "vue";
+import { apiRequest } from "../api/client";
+
+interface JobTarget {
+  id: string;
+  targetKey: string;
+  targetType: string;
+  status: string;
+  attempts: number;
+  lastError: string | null;
+}
+
+interface JobItem {
+  id: string;
+  serviceKey: string;
+  botId: string;
+  jobKind: string;
+  logicalMessageKey: string | null;
+  status: string;
+  attempts: number;
+  maxAttempts: number;
+  lastError: string | null;
+  createdAt: string;
+  targets: JobTarget[];
+}
+
+interface JobRunItem {
+  id: string;
+  run_kind: string;
+  status: string;
+  started_at: string;
+  jobs_sent: number;
+  jobs_retried: number;
+  jobs_unknown: number;
+  jobs_dead: number;
+  error_summary: string;
+}
+
+const emit = defineEmits<{
+  notify: [kind: "ok" | "warn" | "err", message: string];
+}>();
+
+const statusFilter = ref("all");
+const jobs = ref<JobItem[]>([]);
+const jobRuns = ref<JobRunItem[]>([]);
+const selectedForMigrate = ref<string[]>([]);
+const busy = ref(false);
+
+async function load(): Promise<void> {
+  try {
+    const qs = statusFilter.value !== "all" ? `?status=${statusFilter.value}` : "";
+    const res = await apiRequest<{ jobs: JobItem[]; jobRuns: JobRunItem[] }>(
+      `/api/v1/jobs${qs}`,
+    );
+    jobs.value = res.jobs;
+    jobRuns.value = res.jobRuns;
+    selectedForMigrate.value = [];
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "加载任务记录失败");
+  }
+}
+
+async function resolveJob(
+  jobId: string,
+  nextStatus: "retry" | "sent" | "cancelled",
+): Promise<void> {
+  busy.value = true;
+  try {
+    await apiRequest(`/api/v1/jobs/${jobId}/resolve`, {
+      method: "POST",
+      body: { nextStatus, note: `后台人工操作 -> ${nextStatus}` },
+    });
+    emit("notify", "ok", `任务 ${jobId} 已更新为 ${nextStatus}`);
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "操作失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function migrateSelected(): Promise<void> {
+  if (selectedForMigrate.value.length === 0) return;
+  busy.value = true;
+  try {
+    const res = await apiRequest<{ migratedCount: number; skippedUnknownIds: string[] }>(
+      "/api/v1/jobs/migrate-bot",
+      {
+        method: "POST",
+        body: { jobIds: selectedForMigrate.value },
+      },
+    );
+    emit(
+      "notify",
+      "ok",
+      `已人工迁移 ${res.migratedCount} 条待发任务至当前主用机器人。`,
+    );
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "迁移失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function runOutboxNow(): Promise<void> {
+  busy.value = true;
+  try {
+    const res = await apiRequest<{ jobsSent: number; jobsRetried: number; jobsUnknown: number }>(
+      "/api/v1/jobs/run-now",
+      { method: "POST" },
+    );
+    emit(
+      "notify",
+      "ok",
+      `手动调度完成：已发 ${res.jobsSent}、重试 ${res.jobsRetried}、unknown ${res.jobsUnknown}`,
+    );
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "手动派发失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+function toggleSelect(id: string): void {
+  if (selectedForMigrate.value.includes(id)) {
+    selectedForMigrate.value = selectedForMigrate.value.filter((x) => x !== id);
+  } else {
+    selectedForMigrate.value = [...selectedForMigrate.value, id];
+  }
+}
+
+onMounted(() => {
+  void load();
+});
+</script>
+
+<template>
+  <div class="stack">
+    <header class="card-header">
+      <div>
+        <h2 class="title">任务记录</h2>
+        <p class="subtitle">Outbox 多目标状态、unknown 人工核销、旧 Bot 待发任务迁移与 Cron 心跳</p>
+      </div>
+      <div class="actions-row">
+        <button
+          v-if="selectedForMigrate.length > 0"
+          class="button button-warn"
+          type="button"
+          :disabled="busy"
+          @click="migrateSelected"
+        >
+          迁移选中 ({{ selectedForMigrate.length }}) 至当前主 Bot
+        </button>
+        <button class="button button-ghost" type="button" :disabled="busy" @click="runOutboxNow">
+          立即派发一次
+        </button>
+        <button class="button" type="button" @click="load">刷新</button>
+      </div>
+    </header>
+
+    <section class="card stack">
+      <div class="tabs">
+        <button
+          v-for="st in ['all', 'unknown', 'dead', 'partial', 'retry', 'pending', 'sent']"
+          :key="st"
+          class="tab"
+          :class="{ active: statusFilter === st }"
+          type="button"
+          @click="
+            statusFilter = st;
+            load();
+          "
+        >
+          {{ st === "all" ? "全部" : st }}
+        </button>
+      </div>
+
+      <p v-if="jobs.length === 0" class="notice">当前筛选下无任务记录。</p>
+      <div v-else class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>选</th>
+              <th>任务 / 服务 / Bot</th>
+              <th>状态 / 尝试</th>
+              <th>多目标明细</th>
+              <th>人工操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="j in jobs" :key="j.id">
+              <td>
+                <input
+                  v-if="j.status === 'pending' || j.status === 'retry'"
+                  type="checkbox"
+                  :checked="selectedForMigrate.includes(j.id)"
+                  @change="toggleSelect(j.id)"
+                />
+              </td>
+              <td>
+                <code>{{ j.id }}</code> ({{ j.jobKind }})<br />
+                <span class="notice">{{ j.serviceKey }} · <code>{{ j.botId }}</code></span>
+              </td>
+              <td>
+                <span
+                  class="badge"
+                  :class="
+                    j.status === 'sent'
+                      ? 'badge-ok'
+                      : j.status === 'unknown' || j.status === 'partial' || j.status === 'retry'
+                        ? 'badge-warn'
+                        : j.status === 'dead'
+                          ? 'badge-err'
+                          : 'badge-muted'
+                  "
+                >
+                  {{ j.status }}
+                </span>
+                <div class="notice">{{ j.attempts }}/{{ j.maxAttempts }}</div>
+                <div v-if="j.lastError" class="notice">{{ j.lastError }}</div>
+              </td>
+              <td>
+                <div v-for="t in j.targets" :key="t.id" class="notice">
+                  <code>{{ t.targetKey }}</code>: <strong>{{ t.status }}</strong>
+                  <span v-if="t.lastError"> ({{ t.lastError }})</span>
+                </div>
+              </td>
+              <td>
+                <div class="actions-row">
+                  <button
+                    v-if="j.status === 'unknown' || j.status === 'partial'"
+                    class="button button-sm"
+                    type="button"
+                    :disabled="busy"
+                    @click="resolveJob(j.id, 'sent')"
+                  >
+                    核销已达
+                  </button>
+                  <button
+                    v-if="j.status === 'unknown' || j.status === 'dead' || j.status === 'partial'"
+                    class="button button-warn button-sm"
+                    type="button"
+                    :disabled="busy"
+                    @click="resolveJob(j.id, 'retry')"
+                  >
+                    人工重试
+                  </button>
+                  <button
+                    v-if="j.status !== 'sent' && j.status !== 'cancelled'"
+                    class="button button-danger button-sm"
+                    type="button"
+                    :disabled="busy"
+                    @click="resolveJob(j.id, 'cancelled')"
+                  >
+                    取消
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card stack">
+      <h3 class="section-title">近期 Cron 心跳记录</h3>
+      <p v-if="jobRuns.length === 0" class="notice">暂无 Cron 运行记录。</p>
+      <div v-else class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>开始时间 (UTC)</th>
+              <th>类型</th>
+              <th>状态</th>
+              <th>已发 / 重试 / unknown / 死信</th>
+              <th>备注</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in jobRuns" :key="r.id">
+              <td>{{ r.started_at.slice(0, 19).replace("T", " ") }}</td>
+              <td><code>{{ r.run_kind }}</code></td>
+              <td>
+                <span class="badge" :class="r.status === 'succeeded' ? 'badge-ok' : 'badge-warn'">
+                  {{ r.status }}
+                </span>
+              </td>
+              <td>{{ r.jobs_sent }} / {{ r.jobs_retried }} / {{ r.jobs_unknown }} / {{ r.jobs_dead }}</td>
+              <td>{{ r.error_summary || "-" }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</template>
