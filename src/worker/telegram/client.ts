@@ -1,0 +1,570 @@
+import type {
+  Chat,
+  ChatMember,
+  File as TelegramFile,
+  InlineKeyboardMarkup,
+  InputMediaPhoto,
+  Message,
+  User,
+  WebhookInfo,
+} from "grammy/types";
+import { sanitizeSensitiveMessage } from "../../domain/auth/crypto";
+import { TELEGRAM_DOWNLOAD_MAX_BYTES } from "../../domain/telegram/formatting";
+
+export type TelegramCallOutcome = "ok" | "retryable" | "permanent" | "unknown";
+
+export type TelegramApiResponse<T> =
+  | { ok: true; result: T }
+  | {
+      ok: false;
+      outcome: Exclude<TelegramCallOutcome, "ok">;
+      errorCode?: number;
+      description: string;
+      retryAfterSeconds?: number;
+      fileIdInvalid?: boolean;
+    };
+
+export interface TelegramTransport {
+  callMethod(
+    botToken: string,
+    method: string,
+    body: Record<string, unknown> | FormData,
+    baseUrl?: string,
+  ): Promise<{
+    httpStatus: number;
+    json: {
+      ok?: boolean;
+      result?: unknown;
+      error_code?: number;
+      description?: string;
+      parameters?: { retry_after?: number };
+    } | null;
+    networkError?: string;
+  }>;
+  downloadFile?(
+    botToken: string,
+    filePath: string,
+    baseUrl?: string,
+  ): Promise<{
+    httpStatus: number;
+    contentType: string;
+    body: ReadableStream<Uint8Array> | null;
+    contentLength?: number | null;
+    networkError?: string;
+  }>;
+}
+
+const DEFAULT_API_BASE = "https://api.telegram.org";
+const DEFAULT_TIMEOUT_MS = 8000;
+
+export const defaultTelegramTransport: TelegramTransport = {
+  async callMethod(botToken, method, body, baseUrl = DEFAULT_API_BASE) {
+    const cleanBase = baseUrl.replace(/\/+$/, "");
+    const url = `${cleanBase}/bot${botToken}/${method}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort("Telegram API timeout"), DEFAULT_TIMEOUT_MS);
+    try {
+      const init: RequestInit =
+        body instanceof FormData
+          ? { method: "POST", body, signal: controller.signal }
+          : {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+              signal: controller.signal,
+            };
+      const resp = await fetch(url, init);
+      let json: {
+        ok?: boolean;
+        result?: unknown;
+        error_code?: number;
+        description?: string;
+        parameters?: { retry_after?: number };
+      } | null = null;
+      try {
+        json = (await resp.json()) as typeof json;
+      } catch {
+        json = null;
+      }
+      return { httpStatus: resp.status, json };
+    } catch (err) {
+      return {
+        httpStatus: 0,
+        json: null,
+        networkError: err instanceof Error ? err.message : "Network request failed",
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+
+  async downloadFile(botToken, filePath, baseUrl = DEFAULT_API_BASE) {
+    const cleanBase = baseUrl.replace(/\/+$/, "");
+    const cleanPath = filePath.replace(/^\/+/, "");
+    const url = `${cleanBase}/file/bot${botToken}/${cleanPath}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort("Telegram file download timeout"), 15000);
+    try {
+      const resp = await fetch(url, { signal: controller.signal });
+      const rawLen = resp.headers.get("content-length");
+      const contentLength = rawLen ? Number.parseInt(rawLen, 10) : null;
+      return {
+        httpStatus: resp.status,
+        contentType: resp.headers.get("content-type") ?? "application/octet-stream",
+        body: resp.ok ? resp.body : null,
+        contentLength: Number.isFinite(contentLength) ? contentLength : null,
+      };
+    } catch (err) {
+      return {
+        httpStatus: 0,
+        contentType: "application/octet-stream",
+        body: null,
+        networkError: err instanceof Error ? err.message : "File download network error",
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+};
+
+export interface BotUserWithTopics extends User {
+  has_topics_enabled?: boolean;
+  allows_users_to_create_topics?: boolean;
+}
+
+export class TelegramApiClient {
+  private readonly botToken: string;
+  private readonly baseUrl: string;
+  private readonly transport: TelegramTransport;
+
+  constructor(params: {
+    botToken: string;
+    baseUrl?: string;
+    transport?: TelegramTransport;
+  }) {
+    this.botToken = params.botToken;
+    this.baseUrl = params.baseUrl?.trim() || DEFAULT_API_BASE;
+    this.transport = params.transport ?? defaultTelegramTransport;
+  }
+
+  private async invoke<T>(
+    method: string,
+    payload: Record<string, unknown> | FormData,
+    options: { isCreationSend?: boolean } = {},
+  ): Promise<TelegramApiResponse<T>> {
+    const res = await this.transport.callMethod(
+      this.botToken,
+      method,
+      payload,
+      this.baseUrl,
+    );
+
+    if (res.networkError || res.httpStatus === 0 || !res.json) {
+      const rawDesc = res.networkError ?? `HTTP ${res.httpStatus} invalid response`;
+      return {
+        ok: false,
+        // Creation sends with ambiguous network/timeout outcome MUST be marked `unknown` to prevent duplicate sends.
+        outcome: options.isCreationSend ? "unknown" : "retryable",
+        description: sanitizeSensitiveMessage(rawDesc, [this.botToken]),
+      };
+    }
+
+    if (res.json.ok) {
+      return { ok: true, result: res.json.result as T };
+    }
+
+    const code = res.json.error_code ?? res.httpStatus;
+    const desc = sanitizeSensitiveMessage(
+      res.json.description ?? `Telegram error ${code}`,
+      [this.botToken],
+    );
+    const lowerDesc = desc.toLowerCase();
+
+    // Idempotent edit: Telegram returns 400 "message is not modified" when content is identical.
+    if (
+      method.startsWith("editMessage") &&
+      lowerDesc.includes("message is not modified")
+    ) {
+      return { ok: true, result: (res.json.result ?? true) as T };
+    }
+
+    const fileIdInvalid =
+      lowerDesc.includes("wrong file identifier") ||
+      lowerDesc.includes("file_id") ||
+      lowerDesc.includes("wrong remote file");
+
+    if (code === 429) {
+      return {
+        ok: false,
+        outcome: "retryable",
+        errorCode: 429,
+        description: desc,
+        retryAfterSeconds: res.json.parameters?.retry_after ?? 30,
+      };
+    }
+
+    if (code >= 500) {
+      return {
+        ok: false,
+        outcome: options.isCreationSend ? "unknown" : "retryable",
+        errorCode: code,
+        description: desc,
+      };
+    }
+
+    return {
+      ok: false,
+      outcome: "permanent",
+      errorCode: code,
+      description: desc,
+      fileIdInvalid,
+    };
+  }
+
+  getMe(): Promise<TelegramApiResponse<BotUserWithTopics>> {
+    return this.invoke<BotUserWithTopics>("getMe", {});
+  }
+
+  getChat(chatId: string): Promise<TelegramApiResponse<Chat>> {
+    return this.invoke<Chat>("getChat", { chat_id: chatId });
+  }
+
+  getChatMember(chatId: string, userId: string): Promise<TelegramApiResponse<ChatMember>> {
+    return this.invoke<ChatMember>("getChatMember", {
+      chat_id: chatId,
+      user_id: Number(userId),
+    });
+  }
+
+  getWebhookInfo(): Promise<TelegramApiResponse<WebhookInfo>> {
+    return this.invoke<WebhookInfo>("getWebhookInfo", {});
+  }
+
+  setWebhook(params: {
+    url: string;
+    secretToken: string;
+    allowedUpdates?: string[];
+  }): Promise<TelegramApiResponse<boolean>> {
+    return this.invoke<boolean>("setWebhook", {
+      url: params.url,
+      secret_token: params.secretToken,
+      allowed_updates: params.allowedUpdates ?? [
+        "message",
+        "callback_query",
+        "my_chat_member",
+        "chat_member",
+      ],
+    });
+  }
+
+  sendMessage(params: {
+    chatId: string;
+    topicId?: string | null;
+    text: string;
+    parseMode?: "HTML" | "MarkdownV2" | null;
+    replyMarkup?: InlineKeyboardMarkup;
+    replyToMessageId?: string | null;
+    disableNotification?: boolean;
+    disableWebPagePreview?: boolean;
+  }): Promise<TelegramApiResponse<Message.TextMessage>> {
+    const body: Record<string, unknown> = {
+      chat_id: params.chatId,
+      text: params.text,
+      disable_web_page_preview: params.disableWebPagePreview ?? true,
+    };
+    if (params.parseMode !== null) {
+      body.parse_mode = params.parseMode ?? "HTML";
+    }
+    if (params.topicId) body.message_thread_id = Number(params.topicId);
+    if (params.replyMarkup) body.reply_markup = params.replyMarkup;
+    if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
+    if (params.disableNotification) body.disable_notification = true;
+    return this.invoke<Message.TextMessage>("sendMessage", body, {
+      isCreationSend: true,
+    });
+  }
+
+  editMessageText(params: {
+    chatId: string;
+    messageId: string;
+    text: string;
+    parseMode?: "HTML" | "MarkdownV2" | null;
+    replyMarkup?: InlineKeyboardMarkup;
+  }): Promise<TelegramApiResponse<Message.TextMessage | boolean>> {
+    const body: Record<string, unknown> = {
+      chat_id: params.chatId,
+      message_id: Number(params.messageId),
+      text: params.text,
+      disable_web_page_preview: true,
+      reply_markup: params.replyMarkup ?? { inline_keyboard: [] },
+    };
+    if (params.parseMode !== null) {
+      body.parse_mode = params.parseMode ?? "HTML";
+    }
+    return this.invoke("editMessageText", body);
+  }
+
+  sendPhotoByFileId(params: {
+    chatId: string;
+    topicId?: string | null;
+    fileId: string;
+    caption?: string;
+    parseMode?: "HTML" | "MarkdownV2" | null;
+    replyMarkup?: InlineKeyboardMarkup;
+    replyToMessageId?: string | null;
+  }): Promise<TelegramApiResponse<Message.PhotoMessage>> {
+    const body: Record<string, unknown> = {
+      chat_id: params.chatId,
+      photo: params.fileId,
+    };
+    if (params.parseMode !== null) {
+      body.parse_mode = params.parseMode ?? "HTML";
+    }
+    if (params.topicId) body.message_thread_id = Number(params.topicId);
+    if (params.caption) body.caption = params.caption;
+    if (params.replyMarkup) body.reply_markup = params.replyMarkup;
+    if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
+    return this.invoke<Message.PhotoMessage>("sendPhoto", body, {
+      isCreationSend: true,
+    });
+  }
+
+  sendPhotoByBytes(params: {
+    chatId: string;
+    topicId?: string | null;
+    bytes: Uint8Array;
+    contentType: string;
+    filename: string;
+    caption?: string;
+    parseMode?: "HTML" | "MarkdownV2" | null;
+    replyMarkup?: InlineKeyboardMarkup;
+    replyToMessageId?: string | null;
+  }): Promise<TelegramApiResponse<Message.PhotoMessage>> {
+    const form = new FormData();
+    form.set("chat_id", params.chatId);
+    const copy = new Uint8Array(params.bytes.byteLength);
+    copy.set(params.bytes);
+    form.set("photo", new Blob([copy], { type: params.contentType }), params.filename);
+    if (params.parseMode !== null) {
+      form.set("parse_mode", params.parseMode ?? "HTML");
+    }
+    if (params.topicId) form.set("message_thread_id", params.topicId);
+    if (params.caption) form.set("caption", params.caption);
+    if (params.replyMarkup) form.set("reply_markup", JSON.stringify(params.replyMarkup));
+    if (params.replyToMessageId) form.set("reply_to_message_id", params.replyToMessageId);
+    return this.invoke<Message.PhotoMessage>("sendPhoto", form, {
+      isCreationSend: true,
+    });
+  }
+
+  editMessageCaption(params: {
+    chatId: string;
+    messageId: string;
+    caption: string;
+    parseMode?: "HTML" | "MarkdownV2" | null;
+    replyMarkup?: InlineKeyboardMarkup;
+  }): Promise<TelegramApiResponse<Message.PhotoMessage | boolean>> {
+    const body: Record<string, unknown> = {
+      chat_id: params.chatId,
+      message_id: Number(params.messageId),
+      caption: params.caption,
+      reply_markup: params.replyMarkup ?? { inline_keyboard: [] },
+    };
+    if (params.parseMode !== null) {
+      body.parse_mode = params.parseMode ?? "HTML";
+    }
+    return this.invoke("editMessageCaption", body);
+  }
+
+  sendMediaGroup(params: {
+    chatId: string;
+    topicId?: string | null;
+    media: InputMediaPhoto[];
+    replyToMessageId?: string | null;
+    disableNotification?: boolean;
+  }): Promise<TelegramApiResponse<Message[]>> {
+    const body: Record<string, unknown> = {
+      chat_id: params.chatId,
+      media: params.media,
+    };
+    if (params.topicId) body.message_thread_id = Number(params.topicId);
+    if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
+    if (params.disableNotification) body.disable_notification = true;
+    return this.invoke<Message[]>("sendMediaGroup", body, {
+      isCreationSend: true,
+    });
+  }
+
+  sendDocumentByFileId(params: {
+    chatId: string;
+    topicId?: string | null;
+    fileId: string;
+    caption?: string;
+    replyToMessageId?: string | null;
+  }): Promise<TelegramApiResponse<Message.DocumentMessage>> {
+    const body: Record<string, unknown> = {
+      chat_id: params.chatId,
+      document: params.fileId,
+    };
+    if (params.topicId) body.message_thread_id = Number(params.topicId);
+    if (params.caption) body.caption = params.caption;
+    if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
+    return this.invoke<Message.DocumentMessage>("sendDocument", body, {
+      isCreationSend: true,
+    });
+  }
+
+  sendDocumentByBytes(params: {
+    chatId: string;
+    topicId?: string | null;
+    bytes: Uint8Array;
+    contentType?: string;
+    filename: string;
+    caption?: string;
+    replyToMessageId?: string | null;
+  }): Promise<TelegramApiResponse<Message.DocumentMessage>> {
+    const form = new FormData();
+    form.set("chat_id", params.chatId);
+    const copy = new Uint8Array(params.bytes.byteLength);
+    copy.set(params.bytes);
+    form.set(
+      "document",
+      new Blob([copy], { type: params.contentType ?? "application/octet-stream" }),
+      params.filename,
+    );
+    if (params.topicId) form.set("message_thread_id", params.topicId);
+    if (params.caption) form.set("caption", params.caption);
+    if (params.replyToMessageId) form.set("reply_to_message_id", params.replyToMessageId);
+    return this.invoke<Message.DocumentMessage>("sendDocument", form, {
+      isCreationSend: true,
+    });
+  }
+
+  sendVoiceByFileId(params: {
+    chatId: string;
+    topicId?: string | null;
+    fileId: string;
+    caption?: string;
+    replyToMessageId?: string | null;
+  }): Promise<TelegramApiResponse<Message.VoiceMessage>> {
+    const body: Record<string, unknown> = {
+      chat_id: params.chatId,
+      voice: params.fileId,
+    };
+    if (params.topicId) body.message_thread_id = Number(params.topicId);
+    if (params.caption) body.caption = params.caption;
+    if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
+    return this.invoke<Message.VoiceMessage>("sendVoice", body, {
+      isCreationSend: true,
+    });
+  }
+
+  sendVoiceByBytes(params: {
+    chatId: string;
+    topicId?: string | null;
+    bytes: Uint8Array;
+    contentType?: string;
+    filename?: string;
+    caption?: string;
+    replyToMessageId?: string | null;
+  }): Promise<TelegramApiResponse<Message.VoiceMessage>> {
+    const form = new FormData();
+    form.set("chat_id", params.chatId);
+    const copy = new Uint8Array(params.bytes.byteLength);
+    copy.set(params.bytes);
+    form.set(
+      "voice",
+      new Blob([copy], { type: params.contentType ?? "audio/ogg" }),
+      params.filename ?? "voice.ogg",
+    );
+    if (params.topicId) form.set("message_thread_id", params.topicId);
+    if (params.caption) form.set("caption", params.caption);
+    if (params.replyToMessageId) form.set("reply_to_message_id", params.replyToMessageId);
+    return this.invoke<Message.VoiceMessage>("sendVoice", form, {
+      isCreationSend: true,
+    });
+  }
+
+  answerCallbackQuery(params: {
+    callbackQueryId: string;
+    text?: string;
+    showAlert?: boolean;
+  }): Promise<TelegramApiResponse<boolean>> {
+    return this.invoke<boolean>("answerCallbackQuery", {
+      callback_query_id: params.callbackQueryId,
+      text: params.text,
+      show_alert: Boolean(params.showAlert),
+    });
+  }
+
+  pinChatMessage(params: {
+    chatId: string;
+    messageId: string;
+    disableNotification?: boolean;
+  }): Promise<TelegramApiResponse<boolean>> {
+    return this.invoke<boolean>("pinChatMessage", {
+      chat_id: params.chatId,
+      message_id: Number(params.messageId),
+      disable_notification: params.disableNotification ?? true,
+    });
+  }
+
+  unpinChatMessage(params: {
+    chatId: string;
+    messageId: string;
+  }): Promise<TelegramApiResponse<boolean>> {
+    return this.invoke<boolean>("unpinChatMessage", {
+      chat_id: params.chatId,
+      message_id: Number(params.messageId),
+    });
+  }
+
+  getFile(fileId: string): Promise<TelegramApiResponse<TelegramFile>> {
+    return this.invoke<TelegramFile>("getFile", { file_id: fileId });
+  }
+
+  async downloadFileStream(fileId: string): Promise<
+    | { ok: true; contentType: string; filePath: string; body: ReadableStream<Uint8Array> }
+    | { ok: false; outcome: Exclude<TelegramCallOutcome, "ok">; description: string }
+  > {
+    const info = await this.getFile(fileId);
+    if (!info.ok) {
+      return { ok: false, outcome: info.outcome, description: info.description };
+    }
+    if (!info.result.file_path) {
+      return { ok: false, outcome: "permanent", description: "Telegram getFile 未返回 file_path。" };
+    }
+    if (
+      info.result.file_size !== undefined &&
+      info.result.file_size > TELEGRAM_DOWNLOAD_MAX_BYTES
+    ) {
+      return { ok: false, outcome: "permanent", description: "文件超过 Telegram 20 MB 下载上限。" };
+    }
+
+    const downloader = this.transport.downloadFile ?? defaultTelegramTransport.downloadFile;
+    if (!downloader) {
+      return { ok: false, outcome: "permanent", description: "当前 Transport 未实现文件下载。" };
+    }
+    const dl = await downloader(this.botToken, info.result.file_path, this.baseUrl);
+    if (dl.networkError || dl.httpStatus === 0) {
+      return {
+        ok: false,
+        outcome: "retryable",
+        description: sanitizeSensitiveMessage(dl.networkError ?? "下载网络错误", [this.botToken]),
+      };
+    }
+    if (dl.httpStatus < 200 || dl.httpStatus >= 300 || !dl.body) {
+      return {
+        ok: false,
+        outcome: dl.httpStatus >= 500 || dl.httpStatus === 429 ? "retryable" : "permanent",
+        description: `Telegram 文件下载失败 (HTTP ${dl.httpStatus})`,
+      };
+    }
+    return {
+      ok: true,
+      contentType: dl.contentType,
+      filePath: info.result.file_path,
+      body: dl.body,
+    };
+  }
+}

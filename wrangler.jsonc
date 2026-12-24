@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nexbot",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-08",
+  "keep_vars": true,
+  // Static Assets served alongside the single Worker.
+  // Management API, Gateway Service API, and Telegram Webhook hit the Worker before SPA fallback.
+  "assets": {
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/telegram/*"]
+  },
+  // Single D1 database binding (`nexbot-db`).
+  // Replace database_id with the actual Cloudflare D1 UUID once provisioned in Cloudflare Dashboard.
+  // Cloudflare Worker `nexbot` connects to `main` branch only; local Vitest runs stay isolated.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "nexbot-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Unified Cron trigger every 5 minutes (provisional default for Outbox recovery, retry & cleanup).
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  // Non-sensitive runtime defaults.
+  // Secrets (ADMIN_BOOTSTRAP_SECRET, ADMIN_RECOVERY_SECRET, NEXBOT_CREDENTIALS_KEY,
+  // MEMOS_TOKEN, BACKUP_ENCRYPTION_KEY, etc.) MUST ONLY be configured via Cloudflare Secrets or local .dev.vars.
+  "vars": {
+    "APP_ENV": "production",
+    "APP_VERSION": "0.1.0",
+    "EXPECTED_SCHEMA_VERSION": "3"
+  }
+}
