@@ -168,7 +168,12 @@ onMounted(() => {
               </td>
               <td>
                 <div class="actions-row">
-                  <button class="button button-ghost button-sm" type="button" @click="rotateToken(s)">
+                  <button
+                    v-if="s.kind !== 'builtin'"
+                    class="button button-ghost button-sm"
+                    type="button"
+                    @click="rotateToken(s)"
+                  >
                     轮换令牌
                   </button>
                   <button class="button button-warn button-sm" type="button" @click="toggleEnable(s)">

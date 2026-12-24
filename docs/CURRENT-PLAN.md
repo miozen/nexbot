@@ -87,7 +87,7 @@ NB-01 (详细设计·当前) ──▶ NB-02 (核心工程/收发/媒体/Outbox)
 
 ## NB-05：NexBridge 内置内容同步模块迁移与功能等价验收
 
-- **当前状态**：**`LOCAL_VERIFIED`（本地 lint / typecheck / vue-tsc / 10 测试文件 17 用例全绿；待 D1 `0005` 迁移、云端构建与测试频道/Memos 实机验收，详见 `docs/NB-05-REPORT.md`）**
+- **当前状态**：**`CLOUD_VERIFIED`（2026-12-25 已完成 `main` 合并 `565ef71`、D1 `0005` 迁移与云端部署，`nexbridge_builtin` 已在线显示；待后续测试频道/Memos 实机验收后在 NB-08 退役旧 NexBridge Worker，详见 `docs/NB-05-REPORT.md`）**
 - **开发目标**：将 NexBridge 迁入 `src/worker/modules/nexbridge/`，补齐独立表（`0005_module_nexbridge.sql`）与全量功能等价测试，完成预发环境实机等价验收（NB-D15）。
 - **授权范围**：仅开发 `modules/nexbridge/` 与后台模板/路由摘要对接；不改动线上旧 NexBridge Worker。
 - **前置依赖**：NB-04 验收通过 + 与用户冻结 NexBridge 线上行为等价清单（SUP-04）。
@@ -102,6 +102,7 @@ NB-01 (详细设计·当前) ──▶ NB-02 (核心工程/收发/媒体/Outbox)
 
 ## NB-06：NexSub 接入与完整业务回归
 
+- **当前状态**：**`LOCAL_VERIFIED`（2026-12-25 已在 NexSub 独立分支 `feat/nexbot-gateway` 完成 `TELEGRAM_GATEWAY_MODE = "direct" | "nexbot"` 适配层，NexSub 全部 23 测试文件 / 115 用例全绿且零账务改动，详见 `docs/NB-06-REPORT.md`）**
 - **开发目标**：为 NexSub 新增 `TELEGRAM_GATEWAY_MODE = "nexbot"` 适配层，通过 Service Binding / HTTP 接入 NexBot，完成零财务退化的全量业务回归（NB-D04、NB-D20）。
 - **授权范围**：经用户单独批准后，在 NexSub 新建独立特性分支进行接入改造（保留 `direct` 回退路径），严禁改动 NexSub 账务核心逻辑。
 - **前置依赖**：NB-04 验收通过（可与 NB-05 并行准备，联调在 NB-04 后）。

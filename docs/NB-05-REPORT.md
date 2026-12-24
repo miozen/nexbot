@@ -2,7 +2,7 @@
 
 - 报告日期：2026-12-24
 - 执行阶段：NB-05（NexBridge 内置独立内容同步模块 + NB-04 专业化术语与交互优化）
-- 当前状态：**`LOCAL_VERIFIED`（本地 lint / typecheck / vue-tsc / 10 测试文件 17 用例全绿；待用户执行 D1 `0005` 迁移并更新云端 `EXPECTED_SCHEMA_VERSION=5` 后提交推送并合并 `main` 验收）**
+- 当前状态：**`CLOUD_VERIFIED`（2026-12-25 已完成 `main` 合并 `565ef712351f9a2abce1a32a4fa55faa45390fa1`、远程 D1 `0005` 迁移与云端部署，`nexbridge_builtin` 在线显示正常；测试频道与 Memos 实机同步可在配置路由后随时验通）**
 
 ---
 
