@@ -27,6 +27,7 @@ import {
   dispatchInboundEventToService,
   type ServiceFetchFn,
 } from "../gateway/dispatcher";
+import { resolveBuiltinInboundHandler } from "../modules/registry";
 import { TelegramApiClient, type TelegramTransport } from "../telegram/client";
 import type { InboundEventProcessor } from "../telegram/webhook";
 
@@ -238,6 +239,29 @@ export function createDefaultInboundRouter(params: {
         }
       }
 
+      if (service.kind === "builtin") {
+        const builtinHandler = resolveBuiltinInboundHandler(service.serviceKey);
+        if (!builtinHandler) {
+          await client.answerCallbackQuery({
+            callbackQueryId: event.callback.callbackQueryId,
+            text: "内置模块处理程序未注册。",
+            showAlert: false,
+          });
+          return { status: "ignored" };
+        }
+        return builtinHandler({
+          db,
+          env,
+          bot: creds.bot,
+          client,
+          runtimeEpoch: installation.runtimeEpoch,
+          event,
+          callbackToken: tokenRec,
+          transport,
+          serviceFetch,
+        });
+      }
+
       const pushRes = await dispatchInboundEventToService({
         db,
         env,
@@ -394,6 +418,21 @@ export function createDefaultInboundRouter(params: {
           return { status: "ignored" };
         }
 
+        if (svc.kind === "builtin") {
+          const builtinHandler = resolveBuiltinInboundHandler(svc.serviceKey);
+          if (!builtinHandler) return { status: "ignored" };
+          return builtinHandler({
+            db,
+            env,
+            bot: creds.bot,
+            client,
+            runtimeEpoch: installation.runtimeEpoch,
+            event,
+            transport,
+            serviceFetch,
+          });
+        }
+
         const pushRes = await dispatchInboundEventToService({
           db,
           env,
@@ -456,6 +495,21 @@ export function createDefaultInboundRouter(params: {
         const svc = await getServiceByKey(db, cmdRoute.serviceKey);
         if (!svc || !svc.isEnabled) {
           return { status: "ignored" };
+        }
+
+        if (svc.kind === "builtin") {
+          const builtinHandler = resolveBuiltinInboundHandler(svc.serviceKey);
+          if (!builtinHandler) return { status: "ignored" };
+          return builtinHandler({
+            db,
+            env,
+            bot: creds.bot,
+            client,
+            runtimeEpoch: installation.runtimeEpoch,
+            event,
+            transport,
+            serviceFetch,
+          });
         }
 
         const pushRes = await dispatchInboundEventToService({

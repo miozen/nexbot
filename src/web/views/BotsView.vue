@@ -40,12 +40,25 @@ const loading = ref(true);
 
 // Register bot form
 const showAddModal = ref(false);
-const formBotKey = ref("");
+const formBotKey = ref("main");
 const formDisplayName = ref("");
 const formRole = ref<BotRole>("primary");
 const formToken = ref("");
 const formActivate = ref(true);
 const busy = ref(false);
+
+function botStatusLabel(status: string): string {
+  if (status === "active") return "主用生效";
+  if (status === "standby") return "备用待命";
+  if (status === "disabled") return "已停用";
+  return "异常";
+}
+
+function botRoleLabel(role: string): string {
+  if (role === "primary") return "主用节点";
+  if (role === "backup") return "备用节点";
+  return "扩展节点";
+}
 
 // Switch precheck modal
 const precheckData = ref<PrecheckData | null>(null);
@@ -205,14 +218,14 @@ onMounted(() => {
                       : 'badge-err'
                 "
               >
-                {{ bot.status }}
+                {{ botStatusLabel(bot.status) }}
               </span>
-              <span class="badge badge-muted">{{ bot.role }}</span>
-              <span v-if="bot.hasTopicsEnabled" class="badge badge-ok">私聊话题已开</span>
+              <span class="badge badge-muted">{{ botRoleLabel(bot.role) }}</span>
+              <span v-if="bot.hasTopicsEnabled" class="badge badge-ok">私聊话题就绪</span>
             </div>
             <p class="notice">
-              @{{ bot.tgUsername ?? "未探测" }} · Token: <code>{{ bot.botTokenHint ?? "****" }}</code> ·
-              Webhook: {{ bot.webhookUrl ? "已注册" : "未注册" }}
+              @{{ bot.tgUsername ?? "未探测" }} · 凭据摘要：<code>{{ bot.botTokenHint ?? "****" }}</code> ·
+              Webhook 通道：{{ bot.webhookUrl ? "已注册" : "未注册（请点击右侧「注册 Webhook」）" }}
             </p>
           </div>
 
@@ -296,20 +309,21 @@ onMounted(() => {
         <form class="stack" @submit.prevent="addBot">
           <div class="form-grid">
             <label class="field">
-              <span>botKey（Webhook 路径标识）</span>
-              <input v-model="formBotKey" required placeholder="例如 main 或 backup" />
+              <span>机器人标识（Bot Key）</span>
+              <input v-model="formBotKey" required placeholder="例如 main 或 backup（2–32 位小写字母/数字）" />
+              <span class="notice">用于生成独立 Webhook 接入路径（/telegram/webhook/&lt;Bot Key&gt;），避免暴露 Token。</span>
             </label>
             <label class="field">
-              <span>显示名称</span>
-              <input v-model="formDisplayName" required placeholder="例如 NexBot Primary" />
+              <span>节点名称</span>
+              <input v-model="formDisplayName" required placeholder="例如 NexBot 主用网关" />
             </label>
           </div>
           <label class="field">
-            <span>角色</span>
+            <span>节点角色</span>
             <select v-model="formRole">
-              <option value="primary">primary（主用）</option>
-              <option value="backup">backup（备用）</option>
-              <option value="other">other（其他）</option>
+              <option value="primary">主用节点（Primary）</option>
+              <option value="backup">备用节点（Backup）</option>
+              <option value="other">扩展节点（Other）</option>
             </select>
           </label>
           <label class="field">

@@ -16,6 +16,7 @@ import {
   type ServiceRecord,
 } from "../db/services";
 import type { WorkerBindings } from "../env";
+import { resolveBuiltinTargetExecutor } from "../modules/registry";
 import type { TargetExecutor } from "../outbox/engine";
 import { dispatchRichTelegramMessage } from "../telegram/media";
 
@@ -345,10 +346,21 @@ export function buildInlineKeyboardMarkup(
 export function createGatewayTargetExecutor(params: {
   db: D1Database;
   env: WorkerBindings;
+  serviceFetch?: ServiceFetchFn;
 }): TargetExecutor {
-  const { db, env } = params;
+  const { db, env, serviceFetch } = params;
 
   return async ({ job, target, client, payload }) => {
+    const builtinExec = resolveBuiltinTargetExecutor({
+      serviceKey: job.service_key,
+      db,
+      env,
+      serviceFetch,
+    });
+    if (builtinExec) {
+      return builtinExec({ job, target, client, payload });
+    }
+
     const typed = payload as unknown as DispatchJobPayload;
 
     // Case A: Pin / Unpin logical message

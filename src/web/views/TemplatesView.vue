@@ -152,6 +152,21 @@ onMounted(() => {
     </div>
 
     <section class="card stack">
+      <div class="card-header">
+        <h3 class="section-title">内置 NexBridge 内容同步模块摘要（NB-D15）</h3>
+        <span class="badge badge-ok">已内置 · nexbridge_builtin</span>
+      </div>
+      <p class="notice">
+        12 个内置标签：<code>#日常</code> <code>#灵感</code> <code>#待办</code> <code>#资料</code>
+        <code>#技术</code> <code>#项目</code> <code>#工作</code> <code>#财务</code>
+        <code>#家族</code> <code>#家庭</code> <code>#健康</code> <code>#旅行</code>
+      </p>
+      <p class="notice">
+        请在「消息路由」配置 3 条逻辑路由键即可启用：入站暂存话题 <code>nexbridge.inbox</code>（策略 <code>admin_only</code>）、公开同步频道 <code>nexbridge.channel.public</code>、私有存档频道 <code>nexbridge.channel.private</code>；并在 Cloudflare Secrets 配置 <code>MEMOS_BASE_URL</code> 与 <code>MEMOS_TOKEN</code>。
+      </p>
+    </section>
+
+    <section class="card stack">
       <h3 class="section-title">已保存模板（{{ templates.length }}）</h3>
       <p v-if="templates.length === 0" class="notice">暂无已保存模板。</p>
       <div v-else class="stack">

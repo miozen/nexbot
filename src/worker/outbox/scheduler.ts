@@ -14,6 +14,7 @@ import {
 } from "../db/installation";
 import { cleanupExpiredEphemeralMedia } from "../db/media";
 import { cleanupExpiredDeliveryJobs } from "../db/outbox";
+import { cleanupExpiredNexBridgeSessions } from "../modules/nexbridge/store";
 import { resolveRuntimeConfig, type WorkerBindings } from "../env";
 import type { TelegramTransport } from "../telegram/client";
 import type { InboundEventProcessor } from "../telegram/webhook";
@@ -220,6 +221,11 @@ export async function runScheduledMaintenanceCycle(params: {
         }),
         cleanupExpiredContactAndRoutingArtifacts({
           db,
+          now,
+        }),
+        cleanupExpiredNexBridgeSessions({
+          db,
+          graceDays: 7,
           now,
         }),
       ]);

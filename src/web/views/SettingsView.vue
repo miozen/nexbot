@@ -157,12 +157,22 @@ onMounted(() => {
     </header>
 
     <section class="card stack">
-      <h3 class="section-title">管理员 Telegram 身份绑定</h3>
+      <div class="card-header">
+        <h3 class="section-title">管理员 Telegram 身份绑定</h3>
+        <span class="badge" :class="adminTgUserId ? 'badge-ok' : 'badge-warn'">
+          {{ adminTgUserId ? `已绑定 (${adminTgUserId})` : "未绑定" }}
+        </span>
+      </div>
+      <p class="notice">
+        前提条件：请先在「机器人」完成登记并点击「注册 Webhook」，随后生成一次性绑定码并私聊主用机器人发送 <code>/bind 绑定码</code>。
+      </p>
       <div class="row">
         <button class="button" type="button" :disabled="busy" @click="generateBindCode">
           生成一次性 /bind 绑定码
         </button>
-        <span class="notice">生成后请私聊主用机器人发送 <code>/bind 绑定码</code></span>
+        <button class="button button-ghost" type="button" :disabled="busy" @click="load">
+          刷新绑定状态
+        </button>
       </div>
       <div v-if="bindCodeResult" class="ok-box">
         请私聊机器人发送：<code>/bind {{ bindCodeResult.code }}</code>（有效期至

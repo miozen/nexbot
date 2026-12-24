@@ -72,7 +72,7 @@ NB-01 (详细设计·当前) ──▶ NB-02 (核心工程/收发/媒体/Outbox)
 
 ## NB-04：管理后台 UI 与全局手动机器人切换
 
-- **当前状态**：**`LOCAL_VERIFIED`（本地 lint / typecheck / vue-tsc / 8 测试文件 14 用例全绿；无新增 D1 迁移，待提交推送并合并 `main` 完成云端构建与登录/切换实测，详见 `docs/NB-04-REPORT.md`）**
+- **当前状态**：**`DONE`（2026-12-24 已合并 `main` `976163b` 完成云端构建，管理员初始化、9 菜单切换、深浅色主题、测试机器人 Webhook 注册与 `/bind` 实机绑定均已验通）**
 - **开发目标**：基于 NexSub UI 基线完成 NexBot Vue 3 管理后台（9 个一级菜单）与全局手动机器人切换预检/执行/回滚闭环（NB-D11、NB-D16、NB-D18）。
 - **授权范围**：`src/web/*` 与 `src/worker/admin/*`；验收确认后合并 `main` 触发 `nexbot` 云端构建验证。
 - **前置依赖**：NB-03 验收通过。
@@ -87,7 +87,8 @@ NB-01 (详细设计·当前) ──▶ NB-02 (核心工程/收发/媒体/Outbox)
 
 ## NB-05：NexBridge 内置内容同步模块迁移与功能等价验收
 
-- **开发目标**：将 NexBridge 迁入 `src/worker/modules/nexbridge/`，补齐独立表（`0004_module_nexbridge.sql`）与全量功能等价测试，完成预发环境实机等价验收（NB-D15）。
+- **当前状态**：**`LOCAL_VERIFIED`（本地 lint / typecheck / vue-tsc / 10 测试文件 17 用例全绿；待 D1 `0005` 迁移、云端构建与测试频道/Memos 实机验收，详见 `docs/NB-05-REPORT.md`）**
+- **开发目标**：将 NexBridge 迁入 `src/worker/modules/nexbridge/`，补齐独立表（`0005_module_nexbridge.sql`）与全量功能等价测试，完成预发环境实机等价验收（NB-D15）。
 - **授权范围**：仅开发 `modules/nexbridge/` 与后台模板/路由摘要对接；不改动线上旧 NexBridge Worker。
 - **前置依赖**：NB-04 验收通过 + 与用户冻结 NexBridge 线上行为等价清单（SUP-04）。
 - **实施任务**：
