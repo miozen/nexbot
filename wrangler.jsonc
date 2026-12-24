@@ -18,7 +18,7 @@
     {
       "binding": "DB",
       "database_name": "nexbot-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "5a0bd971-1841-4df5-a59a-5a59ee0ba8f8",
       "migrations_dir": "migrations"
     }
   ],
