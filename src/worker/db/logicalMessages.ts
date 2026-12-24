@@ -123,3 +123,69 @@ export async function upsertLogicalMessage(params: {
     )
     .run();
 }
+
+export async function getLogicalMessageByPrimaryMessageId(params: {
+  db: D1Database;
+  botId: string;
+  chatId: string;
+  primaryMessageId: string;
+}): Promise<LogicalMessageRecord | null> {
+  const row = await params.db
+    .prepare(
+      `SELECT * FROM logical_messages
+       WHERE bot_id = ? AND chat_id = ? AND primary_message_id = ?
+       LIMIT 1`,
+    )
+    .bind(params.botId, params.chatId, params.primaryMessageId)
+    .first<LogicalMessageRow>();
+
+  if (!row) return null;
+
+  let chunkIds: string[] = [];
+  try {
+    const parsed = JSON.parse(row.chunk_message_ids_json) as unknown;
+    if (Array.isArray(parsed)) {
+      chunkIds = parsed.filter((x): x is string => typeof x === "string");
+    }
+  } catch {
+    chunkIds = [row.primary_message_id];
+  }
+
+  return {
+    id: row.id,
+    serviceKey: row.service_key,
+    logicalMessageKey: row.logical_message_key,
+    botId: row.bot_id,
+    chatId: row.chat_id,
+    topicId: row.topic_id,
+    primaryMessageId: row.primary_message_id,
+    chunkMessageIds: chunkIds,
+    mediaMessageId: row.media_message_id,
+    renderMode: row.render_mode,
+    isPinned: row.is_pinned === 1,
+    runtimeEpoch: row.runtime_epoch,
+  };
+}
+
+export async function updateLogicalMessagePinState(params: {
+  db: D1Database;
+  serviceKey: string;
+  logicalMessageKey: string;
+  botId: string;
+  isPinned: boolean;
+}): Promise<void> {
+  await params.db
+    .prepare(
+      `UPDATE logical_messages
+       SET is_pinned = ?, updated_at = ?
+       WHERE service_key = ? AND logical_message_key = ? AND bot_id = ?`,
+    )
+    .bind(
+      params.isPinned ? 1 : 0,
+      new Date().toISOString(),
+      params.serviceKey,
+      params.logicalMessageKey,
+      params.botId,
+    )
+    .run();
+}

@@ -159,3 +159,31 @@ export function encodeBytesToBase64(bytes: Uint8Array): string {
 export function decodeBase64ToBytes(b64: string): Uint8Array {
   return base64ToBytes(b64);
 }
+
+export async function signHmacSha256Hex(
+  secret: string,
+  payload: string,
+): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(payload),
+  );
+  return bytesToHex(new Uint8Array(sig));
+}
+
+export async function verifyHmacSha256Hex(
+  secret: string,
+  payload: string,
+  expectedHex: string,
+): Promise<boolean> {
+  const computed = await signHmacSha256Hex(secret, payload);
+  return timingSafeEqualStrings(computed, expectedHex.trim().toLowerCase());
+}

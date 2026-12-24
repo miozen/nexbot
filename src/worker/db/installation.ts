@@ -122,3 +122,60 @@ export async function releaseJobLease(
     .bind(leaseKey, holderId)
     .run();
 }
+
+export interface SystemSettingsRecord {
+  timezone: string;
+  theme: "system" | "light" | "dark";
+  contactEnabled: boolean;
+  contactRateLimitPerMin: number;
+  contactRateLimitPerHour: number;
+  inboundRetentionDays: number;
+  ephemeralMediaRetentionHours: number;
+  jobRetentionDays: number;
+}
+
+export async function readSystemSettings(
+  db: D1Database,
+): Promise<SystemSettingsRecord> {
+  const row = await db
+    .prepare(
+      `SELECT timezone, theme, contact_enabled, contact_rate_limit_per_min,
+              contact_rate_limit_per_hour, inbound_retention_days,
+              ephemeral_media_retention_hours, job_retention_days
+       FROM system_settings WHERE id = 1 LIMIT 1`,
+    )
+    .first<{
+      timezone: string;
+      theme: "system" | "light" | "dark";
+      contact_enabled: number;
+      contact_rate_limit_per_min: number;
+      contact_rate_limit_per_hour: number;
+      inbound_retention_days: number;
+      ephemeral_media_retention_hours: number;
+      job_retention_days: number;
+    }>();
+
+  if (!row) {
+    return {
+      timezone: "Asia/Shanghai",
+      theme: "system",
+      contactEnabled: true,
+      contactRateLimitPerMin: 6,
+      contactRateLimitPerHour: 30,
+      inboundRetentionDays: 7,
+      ephemeralMediaRetentionHours: 24,
+      jobRetentionDays: 30,
+    };
+  }
+
+  return {
+    timezone: row.timezone,
+    theme: row.theme,
+    contactEnabled: row.contact_enabled === 1,
+    contactRateLimitPerMin: row.contact_rate_limit_per_min,
+    contactRateLimitPerHour: row.contact_rate_limit_per_hour,
+    inboundRetentionDays: row.inbound_retention_days,
+    ephemeralMediaRetentionHours: row.ephemeral_media_retention_hours,
+    jobRetentionDays: row.job_retention_days,
+  };
+}

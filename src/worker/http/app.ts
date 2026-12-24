@@ -3,11 +3,15 @@ import { evaluateSchemaCompatibility } from "../../domain/system/schema";
 import type { HealthStatusData, SchemaHealthState } from "../../shared/api";
 import { readInstallationState } from "../db/installation";
 import { resolveRuntimeConfig, type WorkerBindings } from "../env";
+import type { ServiceFetchFn } from "../gateway/dispatcher";
+import { createDefaultInboundRouter } from "../routing/inboundRouter";
+import type { TelegramTransport } from "../telegram/client";
 import {
   handleTelegramWebhookRequest,
   type InboundEventProcessor,
 } from "../telegram/webhook";
 import { AppHttpError, jsonErrorResponse, successEnvelope } from "./errors";
+import { registerGatewayRoutes } from "./gateway";
 
 export interface AppVariables {
   requestId: string;
@@ -19,7 +23,10 @@ export type NexBotHonoApp = Hono<{
 }>;
 
 export function createApp(options?: {
-  inboundProcessor?: InboundEventProcessor;
+  inboundProcessor?: InboundEventProcessor | null;
+  transport?: TelegramTransport;
+  serviceFetch?: ServiceFetchFn;
+  syncTimeoutMs?: number;
 }): NexBotHonoApp {
   const app: NexBotHonoApp = new Hono();
 
@@ -98,12 +105,23 @@ export function createApp(options?: {
       // No ExecutionContext in direct non-Worker unit invocations
     }
 
+    const processor =
+      options?.inboundProcessor === null
+        ? undefined
+        : (options?.inboundProcessor ??
+          createDefaultInboundRouter({
+            env: c.env,
+            transport: options?.transport,
+            serviceFetch: options?.serviceFetch,
+            syncTimeoutMs: options?.syncTimeoutMs,
+          }));
+
     const res = await handleTelegramWebhookRequest({
       botKey: c.req.param("botKey"),
       request: c.req.raw,
       env: c.env,
       waitUntil: waitUntilFn,
-      processor: options?.inboundProcessor,
+      processor,
     });
 
     if (!res.ok) {
@@ -129,6 +147,9 @@ export function createApp(options?: {
       200,
     );
   });
+
+  // Gateway service integration API (/api/gw/v1/*)
+  registerGatewayRoutes(app, { transport: options?.transport });
 
   app.all("/api/*", (c) => {
     return jsonErrorResponse(

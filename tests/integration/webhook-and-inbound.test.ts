@@ -25,7 +25,7 @@ async function setupEnvWithBot() {
   const cfgEnv: TestEnv = {
     ...testEnv,
     APP_ENV: "test",
-    EXPECTED_SCHEMA_VERSION: "3",
+    EXPECTED_SCHEMA_VERSION: "4",
     NEXBOT_CREDENTIALS_KEY: CRED_KEY,
   };
   const bot = await registerBot({
@@ -45,7 +45,7 @@ async function setupEnvWithBot() {
 describe("NB-02 Integration: Webhook Auth, Inbound Persistence, Deduplication & Cron Recovery", () => {
   it("enforces mandatory Webhook Secret, rejects unknown/disabled bots, deduplicates by (bot_id, update_id), and recovers interrupted events via Cron", async () => {
     const { cfgEnv, bot } = await setupEnvWithBot();
-    const app = createApp();
+    const app = createApp({ inboundProcessor: null });
 
     // 1. Missing secret -> 401
     const rMissing = await app.fetch(

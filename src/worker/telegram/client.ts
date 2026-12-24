@@ -519,6 +519,25 @@ export class TelegramApiClient {
     });
   }
 
+  createForumTopic(params: {
+    chatId: string;
+    name: string;
+    iconColor?: number;
+  }): Promise<TelegramApiResponse<{ message_thread_id: number; name: string }>> {
+    const body: Record<string, unknown> = {
+      chat_id: params.chatId,
+      name: params.name.slice(0, 128),
+    };
+    if (params.iconColor !== undefined) {
+      body.icon_color = params.iconColor;
+    }
+    return this.invoke<{ message_thread_id: number; name: string }>(
+      "createForumTopic",
+      body,
+      { isCreationSend: true },
+    );
+  }
+
   getFile(fileId: string): Promise<TelegramApiResponse<TelegramFile>> {
     return this.invoke<TelegramFile>("getFile", { file_id: fileId });
   }

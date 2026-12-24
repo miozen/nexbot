@@ -1,6 +1,8 @@
 import type { WorkerBindings } from "./env";
+import { createGatewayTargetExecutor } from "./gateway/dispatcher";
 import { createApp } from "./http/app";
 import { runScheduledMaintenanceCycle } from "./outbox/scheduler";
+import { createDefaultInboundRouter } from "./routing/inboundRouter";
 
 const app = createApp();
 
@@ -23,6 +25,10 @@ export default {
         db: env.DB,
         env,
         runKind: "cron",
+        inboundProcessor: createDefaultInboundRouter({ env }),
+        targetExecutor: env.DB
+          ? createGatewayTargetExecutor({ db: env.DB, env })
+          : undefined,
       }),
     );
   },

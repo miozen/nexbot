@@ -1,4 +1,6 @@
 import { sanitizeSensitiveMessage } from "../../domain/auth/crypto";
+import { cleanupExpiredCallbackTokens } from "../db/callbacks";
+import { cleanupExpiredContactAndRoutingArtifacts } from "../db/contacts";
 import {
   claimPendingInboundEvent,
   cleanupExpiredInboundEvents,
@@ -208,6 +210,16 @@ export async function runScheduledMaintenanceCycle(params: {
           db,
           retentionDays: settings?.job_retention_days ?? 30,
           limit: 50,
+          now,
+        }),
+        cleanupExpiredCallbackTokens({
+          db,
+          graceDays: 7,
+          limit: 100,
+          now,
+        }),
+        cleanupExpiredContactAndRoutingArtifacts({
+          db,
           now,
         }),
       ]);
