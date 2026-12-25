@@ -186,7 +186,7 @@ const schemaReady =
 
           <label v-if="mode !== 'recover'" class="checkbox-row">
             <input v-model="rememberMe" type="checkbox" />
-            <span>记住当前设备（30 天有效；未勾选则 30 分钟无操作自动登出）</span>
+            <span>记住当前设备（30 天有效；未勾选则 12 小时有效）</span>
           </label>
 
           <button class="button" type="submit" :disabled="submitting">
