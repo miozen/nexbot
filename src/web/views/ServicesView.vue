@@ -128,9 +128,9 @@ const endpoint = ref("");
 const binding = ref("");
 const showAdvancedAppOptions = ref(false);
 const APP_PRESETS = [
-  { key: "nexsub", name: "NexSub 合租管理" },
-  { key: "nexpos", name: "NexPOS 个人记账" },
-  { key: "nexvia", name: "NexVia 监控通知" },
+  { key: "nexsub", name: "NexSub 订阅管理" },
+  { key: "nexpos", name: "NexPOS 收银系统" },
+  { key: "nexvia", name: "NexVia 路由系统" },
 ];
 
 function applyAppPreset(preset: { key: string; name: string }): void {
@@ -1043,7 +1043,7 @@ onMounted(() => {
 
           <label class="field">
             <span>应用名称</span>
-            <input v-model="name" required placeholder="例如 NexSub 合租管理 / 我的监控脚本" />
+            <input v-model="name" required placeholder="例如 NexSub 订阅管理 / NexPOS 收银系统 / NexVia 路由系统" />
           </label>
 
           <label v-if="kind === 'http'" class="field">
@@ -1122,16 +1122,11 @@ onMounted(() => {
     <!-- NexBridge Memos Config Modal -->
     <div v-if="showMemosModal" class="modal-backdrop" @click.self="showMemosModal = false">
       <div class="modal-dialog stack">
-        <div class="card-header">
-          <div>
-            <h3 class="section-title">NexBridge · Memos 接口配置</h3>
-            <p class="notice">
-              Token 使用 NEXBOT_CREDENTIALS_KEY 经 AES-GCM 加密存储于 D1；未填写时自动回退 Worker 环境变量。
-            </p>
-          </div>
-          <button class="button button-ghost button-sm" type="button" @click="showMemosModal = false">
-            关闭
-          </button>
+        <div class="stack" style="gap: 0.25rem">
+          <h3 class="section-title">NexBridge · Memos 接口配置</h3>
+          <p class="notice">
+            Token 使用加密存储于 D1；未填写时自动回退 Worker 环境变量。
+          </p>
         </div>
 
         <div v-if="loadingMemosConfig" class="notice">正在加载配置...</div>
@@ -1197,6 +1192,13 @@ onMounted(() => {
               @click="saveMemosConfig(true)"
             >
               清除后台 Token
+            </button>
+            <button
+              class="button button-ghost"
+              type="button"
+              @click="showMemosModal = false"
+            >
+              关闭
             </button>
           </div>
         </form>

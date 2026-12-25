@@ -4,6 +4,7 @@ import type { BotSummary, NormalizedInboundEvent } from "../../shared/api";
 import {
   checkAndIncrementRateLimit,
   clearPrivateContactAdminTopic,
+  clearPrivateContactVisitorTopic,
   getPrivateContactByVisitor,
   recordContactRelayMessage,
   upsertPrivateContact,
@@ -115,6 +116,7 @@ async function createVisitorTopicAndCard(params: {
   visitorTgUserId: string;
   visitorUsername: string | null;
   displayName: string;
+  visitorTopicId?: string | null;
 }): Promise<string | null> {
   let adminTopicId: string | null = null;
   const topicTitle = `联络 · ${params.displayName} (#${params.visitorTgUserId.slice(-4)})`;
@@ -142,6 +144,7 @@ async function createVisitorTopicAndCard(params: {
     visitorUsername: params.visitorUsername,
     visitorDisplayName: params.displayName,
     adminTopicId,
+    visitorTopicId: params.visitorTopicId ?? null,
   });
 
   const userMeta = params.visitorUsername
@@ -189,6 +192,7 @@ export async function handleVisitorToAdminContact(params: {
   if (!settings.contactEnabled) {
     await client.sendMessage({
       chatId: chat.chatId,
+      topicId: chat.topicId,
       text: "管理员当前已关闭访客私信入口。",
       parseMode: null,
     });
@@ -224,6 +228,7 @@ export async function handleVisitorToAdminContact(params: {
       : hourLimit.retryAfterSeconds;
     await client.sendMessage({
       chatId: chat.chatId,
+      topicId: chat.topicId,
       text: `发送过于频繁，请约 ${waitSec} 秒后再试。`,
       parseMode: null,
     });
@@ -233,6 +238,7 @@ export async function handleVisitorToAdminContact(params: {
   if (!installation.adminPrivateChatId) {
     await client.sendMessage({
       chatId: chat.chatId,
+      topicId: chat.topicId,
       text: "管理员暂未完成联络通道配置，请稍后再试。",
       parseMode: null,
     });
@@ -247,6 +253,7 @@ export async function handleVisitorToAdminContact(params: {
     if (!existing) {
       await client.sendMessage({
         chatId: chat.chatId,
+        topicId: chat.topicId,
         text: VISITOR_WELCOME_MESSAGE,
         parseMode: null,
       });
@@ -259,6 +266,7 @@ export async function handleVisitorToAdminContact(params: {
       visitorTgUserId: actor.tgUserId,
       visitorUsername: actor.tgUsername,
       displayName,
+      visitorTopicId: chat.topicId,
     });
   } else {
     await upsertPrivateContact({
@@ -268,6 +276,7 @@ export async function handleVisitorToAdminContact(params: {
       visitorUsername: actor.tgUsername,
       visitorDisplayName: displayName,
       adminTopicId,
+      visitorTopicId: chat.topicId,
     });
   }
 
@@ -301,6 +310,7 @@ export async function handleVisitorToAdminContact(params: {
       visitorTgUserId: actor.tgUserId,
       visitorUsername: actor.tgUsername,
       displayName,
+      visitorTopicId: chat.topicId,
     });
     relayRes = await relayMessagePayload({
       client,
@@ -324,6 +334,7 @@ export async function handleVisitorToAdminContact(params: {
   } else if (!relayRes.ok) {
     await client.sendMessage({
       chatId: chat.chatId,
+      topicId: chat.topicId,
       text: "消息暂未能转达给管理员，请稍后重试或发送文字、图片、文件、语音。",
       parseMode: null,
     });
@@ -334,7 +345,7 @@ export async function handleVisitorToAdminContact(params: {
 
 /**
  * Level 4: Admin reply inside a visitor's dedicated contact topic (or via reply-to-message in no-topic DM)
- * -> relay back to visitor.
+ * -> relay back to visitor (preserving visitor's own thread topicId when threaded mode is active).
  */
 export async function handleAdminTopicToVisitorRelay(params: {
   db: D1Database;
@@ -343,7 +354,7 @@ export async function handleAdminTopicToVisitorRelay(params: {
   contact: PrivateContactRecord;
   event: NormalizedInboundEvent;
 }): Promise<{ status: "done" | "ignored"; purgeSensitiveText: boolean }> {
-  const { client, installation, contact, event } = params;
+  const { db, client, installation, contact, event } = params;
 
   if (contact.isBlocked) {
     if (installation.adminPrivateChatId) {
@@ -357,11 +368,23 @@ export async function handleAdminTopicToVisitorRelay(params: {
     return { status: "ignored", purgeSensitiveText: true };
   }
 
-  const relayRes = await relayMessagePayload({
+  let relayRes = await relayMessagePayload({
     client,
     targetChatId: contact.visitorTgUserId,
+    targetTopicId: contact.visitorTopicId,
     event,
   });
+
+  // If visitor deleted their thread on their client, clear visitor_topic_id and fall back once
+  if (!relayRes.ok && contact.visitorTopicId && isTopicNotFoundError(relayRes.description)) {
+    await clearPrivateContactVisitorTopic(db, contact.botId, contact.visitorTgUserId);
+    relayRes = await relayMessagePayload({
+      client,
+      targetChatId: contact.visitorTgUserId,
+      targetTopicId: null,
+      event,
+    });
+  }
 
   if (!relayRes.ok && installation.adminPrivateChatId) {
     const blockedHint =

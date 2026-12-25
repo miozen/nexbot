@@ -48,7 +48,7 @@ describe("NB-03 Integration: Private Contact Two-Way Relay, Media, Rate Limit, B
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "7",
+      EXPECTED_SCHEMA_VERSION: "8",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
     };
 
@@ -278,5 +278,127 @@ describe("NB-03 Integration: Private Contact Two-Way Relay, Media, Rate Limit, B
       ),
     ).toBe(true);
     expect(calls.some((c) => String(c.body.chat_id) === "777001")).toBe(false);
+  });
+
+  it("preserves visitor_topic_id when replying in threaded mode and falls back if visitor deleted thread", async () => {
+    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
+    const cfgEnv: TestEnv = {
+      ...testEnv,
+      APP_ENV: "test",
+      EXPECTED_SCHEMA_VERSION: "8",
+      NEXBOT_CREDENTIALS_KEY: CRED_KEY,
+    };
+
+    const calls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    let simulateVisitorThreadDeleted = false;
+    const transport: TelegramTransport = {
+      async callMethod(_token, method, body) {
+        const payload = body as Record<string, unknown>;
+        calls.push({ method, body: payload });
+        if (method === "createForumTopic") {
+          return {
+            httpStatus: 200,
+            json: { ok: true, result: { message_thread_id: 901, name: "联络 · Bob" } },
+          };
+        }
+        if (
+          method === "sendMessage" &&
+          simulateVisitorThreadDeleted &&
+          String(payload.chat_id) === "888111" &&
+          payload.message_thread_id === 555
+        ) {
+          return {
+            httpStatus: 400,
+            json: { ok: false, error_code: 400, description: "Bad Request: message thread not found" },
+          };
+        }
+        return { httpStatus: 200, json: { ok: true, result: { message_id: 700 + calls.length } } };
+      },
+    };
+
+    const app = createApp({ transport });
+    await registerBot({
+      db: cfgEnv.DB,
+      env: cfgEnv,
+      botKey: "main",
+      displayName: "Main Bot",
+      role: "primary",
+      botToken: "111222333:AAFakeMainBotTokenForContactThread01",
+      webhookSecret: WEBHOOK_SECRET,
+      activate: true,
+      requestId: "req_thread_bot",
+    });
+    await cfgEnv.DB.prepare(
+      `UPDATE installation SET admin_tg_user_id = '777001', admin_private_chat_id = '777001' WHERE id = 1`,
+    ).run();
+
+    // 1. Visitor sends message inside visitor-side thread #555
+    await postUpdate(app, cfgEnv, {
+      update_id: 201,
+      message: {
+        message_id: 20,
+        message_thread_id: 555,
+        date: 1735000200,
+        chat: { id: 888111, type: "private" },
+        from: { id: 888111, is_bot: false, first_name: "ThreadedVisitor" },
+        text: "你好",
+      },
+    });
+    // Welcome message should land in visitor's thread #555
+    expect(
+      calls.some(
+        (c) =>
+          c.method === "sendMessage" &&
+          String(c.body.chat_id) === "888111" &&
+          c.body.message_thread_id === 555,
+      ),
+    ).toBe(true);
+
+    // 2. Admin replies in admin topic #901 -> reply must land back in visitor thread #555
+    calls.length = 0;
+    await postUpdate(app, cfgEnv, {
+      update_id: 202,
+      message: {
+        message_id: 21,
+        message_thread_id: 901,
+        date: 1735000205,
+        chat: { id: 777001, type: "private" },
+        from: { id: 777001, is_bot: false, first_name: "Admin" },
+        text: "请问有什么事吗",
+      },
+    });
+    expect(
+      calls.some(
+        (c) =>
+          c.method === "sendMessage" &&
+          String(c.body.chat_id) === "888111" &&
+          c.body.message_thread_id === 555 &&
+          String(c.body.text) === "请问有什么事吗",
+      ),
+    ).toBe(true);
+
+    // 3. If visitor deleted thread #555, admin reply clears visitor_topic_id and falls back once
+    calls.length = 0;
+    simulateVisitorThreadDeleted = true;
+    await postUpdate(app, cfgEnv, {
+      update_id: 203,
+      message: {
+        message_id: 22,
+        message_thread_id: 901,
+        date: 1735000210,
+        chat: { id: 777001, type: "private" },
+        from: { id: 777001, is_bot: false, first_name: "Admin" },
+        text: "补充说明",
+      },
+    });
+    expect(
+      calls.some(
+        (c) =>
+          c.method === "sendMessage" &&
+          String(c.body.chat_id) === "888111" &&
+          c.body.message_thread_id === undefined &&
+          String(c.body.text) === "补充说明",
+      ),
+    ).toBe(true);
   });
 });

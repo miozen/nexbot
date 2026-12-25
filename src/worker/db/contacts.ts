@@ -8,6 +8,7 @@ export interface PrivateContactRecord {
   visitorUsername: string | null;
   visitorDisplayName: string;
   adminTopicId: string | null;
+  visitorTopicId: string | null;
   isBlocked: boolean;
   blockedReason: string | null;
   lastActiveAt: string;
@@ -22,6 +23,7 @@ interface PrivateContactRow {
   visitor_username: string | null;
   visitor_display_name: string;
   admin_topic_id: string | null;
+  visitor_topic_id: string | null;
   is_blocked: number;
   blocked_reason: string | null;
   last_active_at: string;
@@ -37,6 +39,7 @@ function mapContactRow(row: PrivateContactRow): PrivateContactRecord {
     visitorUsername: row.visitor_username,
     visitorDisplayName: row.visitor_display_name,
     adminTopicId: row.admin_topic_id,
+    visitorTopicId: row.visitor_topic_id ?? null,
     isBlocked: row.is_blocked === 1,
     blockedReason: row.blocked_reason,
     lastActiveAt: row.last_active_at,
@@ -84,6 +87,7 @@ export async function upsertPrivateContact(params: {
   visitorUsername?: string | null;
   visitorDisplayName: string;
   adminTopicId?: string | null;
+  visitorTopicId?: string | null;
 }): Promise<PrivateContactRecord> {
   const nowIso = new Date().toISOString();
   const id = `cnt_${crypto.randomUUID().slice(0, 12)}`;
@@ -92,8 +96,8 @@ export async function upsertPrivateContact(params: {
     .prepare(
       `INSERT INTO private_contacts (
          id, bot_id, visitor_tg_user_id, visitor_username, visitor_display_name,
-         admin_topic_id, is_blocked, last_active_at, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+         admin_topic_id, visitor_topic_id, is_blocked, last_active_at, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
        ON CONFLICT(bot_id, visitor_tg_user_id) DO UPDATE SET
          visitor_username = COALESCE(excluded.visitor_username, private_contacts.visitor_username),
          visitor_display_name = CASE
@@ -101,6 +105,7 @@ export async function upsertPrivateContact(params: {
            ELSE private_contacts.visitor_display_name
          END,
          admin_topic_id = COALESCE(excluded.admin_topic_id, private_contacts.admin_topic_id),
+         visitor_topic_id = COALESCE(excluded.visitor_topic_id, private_contacts.visitor_topic_id),
          last_active_at = excluded.last_active_at,
          updated_at = excluded.updated_at`,
     )
@@ -111,6 +116,7 @@ export async function upsertPrivateContact(params: {
       params.visitorUsername ?? null,
       params.visitorDisplayName,
       params.adminTopicId ?? null,
+      params.visitorTopicId ?? null,
       nowIso,
       nowIso,
       nowIso,
@@ -126,6 +132,22 @@ export async function upsertPrivateContact(params: {
     throw new Error("保存私人联络映射后读取失败。");
   }
   return loaded;
+}
+
+export async function clearPrivateContactVisitorTopic(
+  db: D1Database,
+  botId: string,
+  visitorTgUserId: string,
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await db
+    .prepare(
+      `UPDATE private_contacts
+       SET visitor_topic_id = NULL, updated_at = ?
+       WHERE bot_id = ? AND visitor_tg_user_id = ?`,
+    )
+    .bind(nowIso, botId, visitorTgUserId)
+    .run();
 }
 
 export async function setPrivateContactBlocked(params: {
