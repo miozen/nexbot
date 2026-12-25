@@ -12,22 +12,38 @@ interface TemplateRow {
   updated_at: string;
 }
 
+interface ServiceOption {
+  serviceKey: string;
+  displayName: string;
+}
+
 const emit = defineEmits<{
   notify: [kind: "ok" | "warn" | "err", message: string];
 }>();
 
 const templates = ref<TemplateRow[]>([]);
+const serviceOptions = ref<ServiceOption[]>([]);
 const templateKey = ref("");
 const serviceKey = ref("");
 const title = ref("");
 const parseMode = ref<"HTML" | "MarkdownV2">("HTML");
 const bodyTemplate = ref("<b>NexBot 通知</b>\n这是一条模板预览消息。");
+const showAdvanced = ref(false);
 const busy = ref(false);
+
+function serviceNameLabel(key: string | null): string {
+  if (!key) return "网关通用";
+  return serviceOptions.value.find((s) => s.serviceKey === key)?.displayName ?? key;
+}
 
 async function load(): Promise<void> {
   try {
-    const res = await apiRequest<{ templates: TemplateRow[] }>("/api/v1/templates");
-    templates.value = res.templates;
+    const [tRes, sRes] = await Promise.all([
+      apiRequest<{ templates: TemplateRow[] }>("/api/v1/templates"),
+      apiRequest<{ services: ServiceOption[] }>("/api/v1/services"),
+    ]);
+    templates.value = tRes.templates;
+    serviceOptions.value = sRes.services;
   } catch (err) {
     emit("notify", "err", err instanceof Error ? err.message : "加载模板失败");
   }
@@ -108,24 +124,16 @@ onMounted(() => {
         <form class="stack" @submit.prevent="saveTemplate">
           <div class="form-grid">
             <label class="field">
-              <span>模板标识</span>
-              <input v-model="templateKey" required placeholder="例如 contact.welcome" />
-            </label>
-            <label class="field">
-              <span>标题</span>
+              <span>模板标题</span>
               <input v-model="title" required placeholder="例如 访客欢迎语" />
             </label>
-          </div>
-          <div class="form-grid">
             <label class="field">
-              <span>归属应用（可选）</span>
-              <input v-model="serviceKey" placeholder="留空表示网关通用" />
-            </label>
-            <label class="field">
-              <span>解析模式</span>
-              <select v-model="parseMode">
-                <option value="HTML">HTML</option>
-                <option value="MarkdownV2">MarkdownV2</option>
+              <span>归属应用</span>
+              <select v-model="serviceKey">
+                <option value="">网关通用</option>
+                <option v-for="s in serviceOptions" :key="s.serviceKey" :value="s.serviceKey">
+                  {{ s.displayName }}
+                </option>
               </select>
             </label>
           </div>
@@ -133,6 +141,28 @@ onMounted(() => {
             <span>正文模板</span>
             <textarea v-model="bodyTemplate" rows="5" required></textarea>
           </label>
+          <div>
+            <button
+              type="button"
+              class="button button-ghost button-sm"
+              @click="showAdvanced = !showAdvanced"
+            >
+              {{ showAdvanced ? "收起高级选项" : "展开高级选项（模板标识与格式）" }}
+            </button>
+          </div>
+          <div v-if="showAdvanced" class="form-grid card-subtle">
+            <label class="field">
+              <span>模板标识（留空自动生成）</span>
+              <input v-model="templateKey" placeholder="留空自动生成，如 tpl_a1b2c3d4" />
+            </label>
+            <label class="field">
+              <span>解析模式</span>
+              <select v-model="parseMode">
+                <option value="HTML">HTML（推荐）</option>
+                <option value="MarkdownV2">MarkdownV2</option>
+              </select>
+            </label>
+          </div>
           <div class="actions-row">
             <button class="button" type="submit" :disabled="busy">保存模板</button>
             <button class="button button-ghost" type="button" :disabled="busy" @click="testSend">
@@ -154,7 +184,7 @@ onMounted(() => {
     <section class="card stack">
       <div class="card-header">
         <h3 class="section-title">内置 NexBridge 内容同步模块说明</h3>
-        <span class="badge badge-ok">已内置 · nexbridge_builtin</span>
+        <span class="badge badge-ok">已内置启用</span>
       </div>
       <p class="notice">
         12 个内置标签：<code>#日常</code> <code>#灵感</code> <code>#待办</code> <code>#资料</code>
@@ -162,7 +192,7 @@ onMounted(() => {
         <code>#家族</code> <code>#家庭</code> <code>#健康</code> <code>#旅行</code>
       </p>
       <p class="notice">
-        请在「消息去向」配置 3 条去向规则即可启用：入站暂存话题 <code>nexbridge.inbox</code>（仅管理员）、公开同步频道 <code>nexbridge.channel.public</code>、私有存档频道 <code>nexbridge.channel.private</code>；并在 Cloudflare Secrets 配置 <code>MEMOS_BASE_URL</code> 与 <code>MEMOS_TOKEN</code>。
+        请在「应用 → NexBridge」中点击「配置用途」绑定收件话题与公开/私有频道，并点击「Memos 配置」填写 Memos 地址与 Token 即可使用。
       </p>
     </section>
 
@@ -172,7 +202,8 @@ onMounted(() => {
       <div v-else class="stack">
         <article v-for="t in templates" :key="t.id" class="list-item">
           <div>
-            <strong>{{ t.title }}</strong> · <code>{{ t.template_key }}</code>
+            <strong>{{ t.title }}</strong>
+            <span class="badge badge-muted" style="margin-left: 0.4rem">{{ serviceNameLabel(t.service_key) }}</span>
             <span class="badge badge-muted" style="margin-left: 0.4rem">{{ t.parse_mode }}</span>
           </div>
           <div class="actions-row">

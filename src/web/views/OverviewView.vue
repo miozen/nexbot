@@ -2,6 +2,12 @@
 import { computed, onMounted, ref } from "vue";
 import type { BotSummary } from "@shared/api";
 import { apiRequest } from "../api/client";
+import {
+  auditActionLabel,
+  auditActorLabel,
+  cronStatusLabel,
+  formatLocalDateTime,
+} from "../utils/format";
 
 interface OverviewData {
   activeBot: BotSummary | null;
@@ -292,12 +298,12 @@ onMounted(() => {
         <article class="kpi-card">
           <div class="kpi-label">最近定时调度</div>
           <div class="kpi-value">
-            {{ data.lastCron ? (data.lastCron.status === "succeeded" ? "正常" : data.lastCron.status) : "暂无记录" }}
+            {{ data.lastCron ? cronStatusLabel(data.lastCron.status) : "暂无记录" }}
           </div>
           <div class="kpi-sub">
             {{
               data.lastCron
-                ? `${data.lastCron.started_at.slice(0, 19).replace("T", " ")} UTC`
+                ? formatLocalDateTime(data.lastCron.started_at)
                 : "每 5 分钟自动触发"
             }}
           </div>
@@ -306,28 +312,28 @@ onMounted(() => {
 
       <section class="card stack">
         <div class="card-header">
-          <h3 class="section-title">近期审计记录</h3>
+          <h3 class="section-title">近期操作记录</h3>
           <span class="badge" :class="data.flags.contactEnabled ? 'badge-ok' : 'badge-muted'">
             访客私信：{{ data.flags.contactEnabled ? "已开放" : "已关闭" }}
           </span>
         </div>
 
-        <p v-if="data.recentAudits.length === 0" class="notice">暂无审计记录。</p>
+        <p v-if="data.recentAudits.length === 0" class="notice">暂无操作记录。</p>
         <div v-else class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>时间 (UTC)</th>
+                <th>时间</th>
                 <th>操作者</th>
-                <th>动作</th>
-                <th>摘要</th>
+                <th>操作类型</th>
+                <th>详情摘要</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="a in data.recentAudits" :key="a.id">
-                <td>{{ a.created_at.slice(0, 19).replace("T", " ") }}</td>
-                <td><code>{{ a.actor }}</code></td>
-                <td><code>{{ a.action }}</code></td>
+                <td>{{ formatLocalDateTime(a.created_at) }}</td>
+                <td>{{ auditActorLabel(a.actor) }}</td>
+                <td><span class="badge badge-muted">{{ auditActionLabel(a.action) }}</span></td>
                 <td>{{ a.summary }}</td>
               </tr>
             </tbody>

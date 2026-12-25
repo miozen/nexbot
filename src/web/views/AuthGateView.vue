@@ -13,6 +13,8 @@ export interface AuthStatusPayload {
   maintenanceMode: boolean;
   automationPaused: boolean;
   activeBotId: string | null;
+  activeBotName: string | null;
+  activeBotUsername: string | null;
   adminTgUserId: string | null;
   adminPrivateChatId: string | null;
   theme: "system" | "light" | "dark";

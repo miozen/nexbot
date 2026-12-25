@@ -126,6 +126,17 @@ const name = ref("");
 const kind = ref<"http" | "service_binding" | "builtin">("http");
 const endpoint = ref("");
 const binding = ref("");
+const showAdvancedAppOptions = ref(false);
+const APP_PRESETS = [
+  { key: "nexsub", name: "NexSub 合租管理" },
+  { key: "nexpos", name: "NexPOS 个人记账" },
+  { key: "nexvia", name: "NexVia 监控通知" },
+];
+
+function applyAppPreset(preset: { key: string; name: string }): void {
+  key.value = preset.key;
+  name.value = preset.name;
+}
 const selectedActions = ref<string[]>([
   "send",
   "edit",
@@ -135,7 +146,11 @@ const selectedActions = ref<string[]>([
   "callback_handle",
 ]);
 const routesText = ref("*");
-const oneTimeSecrets = ref<{ apiToken: string; callbackSecret?: string } | null>(null);
+const oneTimeSecrets = ref<{
+  serviceKey?: string;
+  apiToken: string;
+  callbackSecret?: string;
+} | null>(null);
 const busy = ref(false);
 
 const businessChats = computed(() =>
@@ -236,6 +251,7 @@ function openCreateModal(): void {
     "callback_handle",
   ];
   routesText.value = "*";
+  showAdvancedAppOptions.value = false;
   showModal.value = true;
 }
 
@@ -248,6 +264,7 @@ function openEditModal(svc: ServiceItem): void {
   binding.value = svc.bindingName ?? "";
   selectedActions.value = [...svc.allowedActions];
   routesText.value = svc.allowedRouteKeys.join(", ");
+  showAdvancedAppOptions.value = false;
   showModal.value = true;
 }
 
@@ -467,12 +484,16 @@ async function submitService(): Promise<void> {
       return;
     }
 
-    const res = await apiRequest<{ apiToken: string; callbackSecret: string }>(
+    const res = await apiRequest<{
+      service: { serviceKey: string };
+      apiToken: string;
+      callbackSecret: string;
+    }>(
       "/api/v1/services",
       {
         method: "POST",
         body: {
-          serviceKey: key.value,
+          serviceKey: key.value.trim() || undefined,
           displayName: name.value,
           kind: kind.value,
           endpointUrl: endpoint.value || null,
@@ -484,6 +505,7 @@ async function submitService(): Promise<void> {
     );
     showModal.value = false;
     oneTimeSecrets.value = {
+      serviceKey: res.service.serviceKey,
       apiToken: res.apiToken,
       callbackSecret: res.callbackSecret,
     };
@@ -609,7 +631,10 @@ onMounted(() => {
     </header>
 
     <div v-if="oneTimeSecrets" class="ok-box stack">
-      <strong>一次性接入密钥（仅展示一次，关闭后无法再查看明文）：</strong>
+      <strong>一次性接入凭据（仅展示一次，请复制到外部应用配置中）：</strong>
+      <div v-if="oneTimeSecrets.serviceKey">
+        应用标识（X-NexBot-Service）：<code>{{ oneTimeSecrets.serviceKey }}</code>
+      </div>
       <div>应用令牌（API Token）：<code>{{ oneTimeSecrets.apiToken }}</code></div>
       <div v-if="oneTimeSecrets.callbackSecret">
         回调签名密钥（Callback Secret）：<code>{{ oneTimeSecrets.callbackSecret }}</code>
@@ -637,8 +662,7 @@ onMounted(() => {
           <tbody>
             <tr v-for="s in services" :key="s.id">
               <td>
-                <strong>{{ s.displayName }}</strong><br />
-                <span class="notice">标识：<code>{{ s.serviceKey }}</code></span>
+                <strong>{{ s.displayName }}</strong>
               </td>
               <td>
                 <span class="badge badge-muted">{{ kindLabel(s.kind) }}</span><br />
@@ -1002,72 +1026,90 @@ onMounted(() => {
       <div class="modal-dialog stack">
         <h3 class="section-title">{{ editingService ? "编辑应用配置" : "接入新应用" }}</h3>
         <form class="stack" @submit.prevent="submitService">
-          <div class="form-grid">
-            <label class="field">
-              <span>应用标识（英文键名）</span>
-              <input
-                v-model="key"
-                required
-                :disabled="Boolean(editingService)"
-                placeholder="例如 nexsub"
-              />
-            </label>
-            <label class="field">
-              <span>显示名称</span>
-              <input v-model="name" required placeholder="例如 NexSub 合租管理" />
-            </label>
-          </div>
-          <div class="form-grid">
-            <label class="field">
-              <span>连接方式</span>
-              <select v-model="kind" :disabled="Boolean(editingService)">
-                <option value="http">HTTP 回调（外部服务，推荐）</option>
-                <option value="service_binding">Cloudflare Worker 直连</option>
-                <option v-if="editingService?.kind === 'builtin'" value="builtin">
-                  网关内置模块
-                </option>
-              </select>
-              <span class="notice">
-                {{
-                  kind === "http"
-                    ? "常用：外部应用有独立域名（如 NexSub）时选此项；若只发通知不收按钮回调，地址可留空。"
-                    : kind === "service_binding"
-                      ? "高级：仅限同一 Cloudflare 账号下已在 wrangler.jsonc 配置 Service Binding 时选用。"
-                      : "系统内置模块，直接运行在 NexBot 网关内部。"
-                }}
-              </span>
-            </label>
-            <label v-if="kind === 'service_binding'" class="field">
-              <span>Worker Binding 名称</span>
-              <input v-model="binding" placeholder="例如 NEXSUB_SERVICE" />
-            </label>
-            <label v-else-if="kind === 'http'" class="field">
-              <span>应用回调地址（Endpoint URL，可选）</span>
-              <input v-model="endpoint" placeholder="https://nexsub.example.com/api/v1/nexbot/inbound" />
-            </label>
-          </div>
-
-          <div class="field">
-            <span>允许的能力范围</span>
-            <div class="checkbox-grid">
-              <label v-for="opt in ACTION_OPTIONS" :key="opt.value" class="checkbox-row">
-                <input
-                  type="checkbox"
-                  :checked="selectedActions.includes(opt.value)"
-                  @change="toggleAction(opt.value)"
-                />
-                <span>{{ opt.label }}</span>
-              </label>
+          <div v-if="!editingService" class="stack" style="gap: 0.35rem">
+            <span class="notice">常用应用快捷选择（点一下自动填充，也可以直接在下方输入自定义名称）：</span>
+            <div class="actions-row">
+              <button
+                v-for="p in APP_PRESETS"
+                :key="p.key"
+                type="button"
+                class="button button-ghost button-sm"
+                @click="applyAppPreset(p)"
+              >
+                {{ p.name }}
+              </button>
             </div>
           </div>
 
           <label class="field">
-            <span>允许使用的用途标识（逗号分隔，填 * 表示不限制）</span>
-            <input v-model="routesText" placeholder="例如 * 或 nexsub.admin.dm, nexsub.car.*" />
+            <span>应用名称</span>
+            <input v-model="name" required placeholder="例如 NexSub 合租管理 / 我的监控脚本" />
           </label>
+
+          <label v-if="kind === 'http'" class="field">
+            <span>应用回调地址（可选）</span>
+            <input v-model="endpoint" placeholder="仅发通知可留空；需要收按钮回调时填外部 HTTPS 地址" />
+          </label>
+
+          <div>
+            <button
+              type="button"
+              class="button button-ghost button-sm"
+              @click="showAdvancedAppOptions = !showAdvancedAppOptions"
+            >
+              {{ showAdvancedAppOptions ? "收起高级选项" : "展开高级选项（可选，默认已配好）" }}
+            </button>
+          </div>
+
+          <div v-if="showAdvancedAppOptions" class="card-subtle stack">
+            <div class="form-grid">
+              <label class="field">
+                <span>应用标识（留空自动生成）</span>
+                <input
+                  v-model="key"
+                  :disabled="Boolean(editingService)"
+                  placeholder="留空由系统自动生成，如 app_a1b2c3d4"
+                />
+              </label>
+              <label class="field">
+                <span>连接方式</span>
+                <select v-model="kind" :disabled="Boolean(editingService)">
+                  <option value="http">HTTP 接口（外部应用，推荐）</option>
+                  <option value="service_binding">Cloudflare Worker 直连</option>
+                  <option v-if="editingService?.kind === 'builtin'" value="builtin">
+                    网关内置模块
+                  </option>
+                </select>
+              </label>
+            </div>
+            <label v-if="kind === 'service_binding'" class="field">
+              <span>Worker Binding 名称</span>
+              <input v-model="binding" placeholder="例如 NEXSUB_SERVICE" />
+            </label>
+
+            <div class="field">
+              <span>允许的能力范围（默认全开）</span>
+              <div class="checkbox-grid">
+                <label v-for="opt in ACTION_OPTIONS" :key="opt.value" class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    :checked="selectedActions.includes(opt.value)"
+                    @change="toggleAction(opt.value)"
+                  />
+                  <span>{{ opt.label }}</span>
+                </label>
+              </div>
+            </div>
+
+            <label class="field">
+              <span>允许使用的用途范围（默认 * 表示不限制）</span>
+              <input v-model="routesText" placeholder="例如 * 或 nexsub.admin.dm" />
+            </label>
+          </div>
+
           <div class="actions-row">
             <button class="button" type="submit" :disabled="busy">
-              {{ editingService ? "保存修改" : "创建并签发令牌" }}
+              {{ editingService ? "保存修改" : "创建并生成接入凭据" }}
             </button>
             <button class="button button-ghost" type="button" @click="showModal = false">
               取消

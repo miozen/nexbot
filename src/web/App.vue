@@ -202,7 +202,10 @@ onBeforeUnmount(() => {
       <div class="sidebar-footer">
         <div class="active-bot-pill">
           主机器人：
-          <strong>{{ authStatus.activeBotId ?? "未配置" }}</strong>
+          <strong>{{ authStatus.activeBotName ?? "未配置" }}</strong>
+          <div v-if="authStatus.activeBotUsername" class="notice" style="font-size: 0.74rem">
+            @{{ authStatus.activeBotUsername }}
+          </div>
         </div>
         <button class="button button-ghost" type="button" @click="logout">
           <NavIcon name="logout" />

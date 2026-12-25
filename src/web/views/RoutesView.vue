@@ -532,7 +532,7 @@ onMounted(() => {
             <span>{{ editingRoute ? "归属应用" : "② 归属应用" }}</span>
             <select v-model="serviceKey" required :disabled="Boolean(editingRoute)">
               <option v-for="s in serviceOptions" :key="s.serviceKey" :value="s.serviceKey">
-                {{ s.displayName }}（{{ s.serviceKey }}）
+                {{ s.displayName }}
               </option>
             </select>
           </label>

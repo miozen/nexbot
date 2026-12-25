@@ -119,6 +119,8 @@ export function registerAdminRoutes(
             maintenanceMode: false,
             automationPaused: false,
             activeBotId: null,
+            activeBotName: null,
+            activeBotUsername: null,
             adminTgUserId: null,
             adminPrivateChatId: null,
             theme: "system",
@@ -133,10 +135,11 @@ export function registerAdminRoutes(
       installRes.installation,
       runtime.expectedSchemaVersion,
     );
-    const [pwdRec, session, settings] = await Promise.all([
+    const [pwdRec, session, settings, activeBot] = await Promise.all([
       readOwnerPasswordRecord(db),
       resolveAdminSessionFromRequest(db, c.req.raw),
       readSystemSettings(db),
+      getActiveBot(db),
     ]);
 
     return c.json(
@@ -152,6 +155,8 @@ export function registerAdminRoutes(
           maintenanceMode: installRes.installation.maintenanceMode,
           automationPaused: installRes.installation.automationPaused,
           activeBotId: installRes.installation.activeBotId,
+          activeBotName: activeBot?.displayName ?? null,
+          activeBotUsername: activeBot?.tgUsername ?? null,
           adminTgUserId: session ? installRes.installation.adminTgUserId : null,
           adminPrivateChatId: session
             ? installRes.installation.adminPrivateChatId
@@ -556,12 +561,25 @@ export function registerAdminRoutes(
     }
 
     try {
+      const role = body.role ?? "primary";
+      let resolvedBotKey = body.botKey?.trim().toLowerCase() ?? "";
+      if (!resolvedBotKey) {
+        const existingBots = await listBots(auth.db);
+        const usedKeys = new Set(existingBots.map((b) => b.botKey));
+        if (role === "primary" && !usedKeys.has("main")) {
+          resolvedBotKey = "main";
+        } else if (role === "backup" && !usedKeys.has("backup")) {
+          resolvedBotKey = "backup";
+        } else {
+          resolvedBotKey = `bot_${generateRandomHex(3)}`;
+        }
+      }
       const created = await registerBot({
         db: auth.db,
         env: c.env,
-        botKey: body.botKey ?? "",
+        botKey: resolvedBotKey,
         displayName: body.displayName ?? "",
-        role: body.role ?? "primary",
+        role,
         botToken: body.botToken ?? "",
         webhookSecret: body.webhookSecret,
         activate: Boolean(body.activate),
@@ -1303,16 +1321,25 @@ export function registerAdminRoutes(
     }
 
     try {
+      const resolvedServiceKey =
+        body.serviceKey?.trim().toLowerCase() || `app_${generateRandomHex(4)}`;
       const created = await registerService({
         db: auth.db,
         env: c.env,
-        serviceKey: body.serviceKey ?? "",
+        serviceKey: resolvedServiceKey,
         displayName: body.displayName ?? "",
         kind: body.kind ?? "http",
         bindingName: body.bindingName ?? null,
         endpointUrl: body.endpointUrl ?? null,
-        allowedActions: body.allowedActions ?? ["send", "edit", "pin"],
-        allowedRouteKeys: body.allowedRouteKeys ?? [],
+        allowedActions: body.allowedActions ?? [
+          "send",
+          "edit",
+          "pin",
+          "media_read",
+          "media_write",
+          "callback_handle",
+        ],
+        allowedRouteKeys: body.allowedRouteKeys ?? ["*"],
         requestId,
       });
 
@@ -2220,11 +2247,11 @@ export function registerAdminRoutes(
       return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的 JSON 请求体。", requestId);
     }
 
-    const key = body.templateKey?.trim() ?? "";
+    const key = body.templateKey?.trim() || `tpl_${generateRandomHex(4)}`;
     const title = body.title?.trim() ?? "";
     const content = body.bodyTemplate ?? "";
-    if (!key || !title || !content.trim()) {
-      return jsonErrorResponse(c, 400, "BAD_INPUT", "templateKey、标题和正文均不能为空。", requestId);
+    if (!title || !content.trim()) {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "模板标题和正文均不能为空。", requestId);
     }
 
     const id = `tpl_${crypto.randomUUID().slice(0, 12)}`;
@@ -2346,7 +2373,7 @@ export function registerAdminRoutes(
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-    const [jobsRes, runsRes] = await Promise.all([
+    const [jobsRes, runsRes, botList, svcRows] = await Promise.all([
       auth.db
         .prepare(`SELECT * FROM delivery_jobs ${where} ORDER BY created_at DESC LIMIT 80`)
         .bind(...binds)
@@ -2354,7 +2381,23 @@ export function registerAdminRoutes(
       auth.db
         .prepare(`SELECT * FROM job_runs ORDER BY started_at DESC LIMIT 20`)
         .all<Record<string, unknown>>(),
+      listBots(auth.db),
+      auth.db
+        .prepare(`SELECT service_key, display_name FROM services`)
+        .all<{ service_key: string; display_name: string }>(),
     ]);
+
+    const botNameMap = new Map(
+      botList.map((b) => [
+        b.id,
+        b.tgUsername ? `${b.displayName} (@${b.tgUsername})` : b.displayName,
+      ]),
+    );
+    const serviceNameMap = new Map(
+      svcRows.results.map((s) => [s.service_key, s.display_name]),
+    );
+    serviceNameMap.set("nexbot_contact", "访客私信");
+    serviceNameMap.set("nexbot_admin", "系统管理");
 
     const jobIds = jobsRes.results.map((j) => j.id);
     const targetsByJob = new Map<string, DeliveryTargetRow[]>();
@@ -2379,7 +2422,9 @@ export function registerAdminRoutes(
           jobs: jobsRes.results.map((j) => ({
             id: j.id,
             serviceKey: j.service_key,
+            serviceDisplayName: serviceNameMap.get(j.service_key) ?? j.service_key,
             botId: j.bot_id,
+            botDisplayName: botNameMap.get(j.bot_id) ?? j.bot_id,
             jobKind: j.job_kind,
             logicalMessageKey: j.logical_message_key,
             status: j.status,
