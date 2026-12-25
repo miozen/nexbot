@@ -29,7 +29,7 @@ async function setupGatewayEnv() {
   const cfgEnv: TestEnv = {
     ...testEnv,
     APP_ENV: "test",
-    EXPECTED_SCHEMA_VERSION: "7",
+    EXPECTED_SCHEMA_VERSION: "8",
     NEXBOT_CREDENTIALS_KEY: CRED_KEY,
   };
 
