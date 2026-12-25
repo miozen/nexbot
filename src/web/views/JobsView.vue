@@ -295,7 +295,7 @@ onMounted(() => {
         <table class="data-table">
           <thead>
             <tr>
-              <th>开始时间 (UTC)</th>
+              <th>开始时间</th>
               <th>类型</th>
               <th>状态</th>
               <th>已发 / 重试 / 待核对 / 失败</th>

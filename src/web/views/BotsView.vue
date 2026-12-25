@@ -348,7 +348,7 @@ onMounted(() => {
         <table class="data-table">
           <thead>
             <tr>
-              <th>时间 (UTC)</th>
+              <th>时间</th>
               <th>原 Bot</th>
               <th>目标 Bot</th>
               <th>结果</th>
