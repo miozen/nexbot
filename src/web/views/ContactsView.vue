@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { apiRequest } from "../api/client";
+import { formatLocalDateTime } from "../utils/format";
 
 interface ContactItem {
   id: string;
@@ -128,7 +129,7 @@ onMounted(() => {
               <th>访客</th>
               <th>Telegram 编号</th>
               <th>对应回复位置</th>
-              <th>最后活跃 (UTC)</th>
+              <th>最后活跃</th>
               <th>状态</th>
               <th>操作</th>
             </tr>
@@ -141,7 +142,7 @@ onMounted(() => {
               </td>
               <td><code>{{ c.visitor_tg_user_id }}</code></td>
               <td><code>{{ c.admin_topic_id ? `私聊话题 #${c.admin_topic_id}` : "普通私聊（引用回复即可回传）" }}</code></td>
-              <td>{{ c.last_active_at.slice(0, 19).replace("T", " ") }}</td>
+              <td>{{ formatLocalDateTime(c.last_active_at) }}</td>
               <td>
                 <span class="badge" :class="c.is_blocked ? 'badge-err' : 'badge-ok'">
                   {{ c.is_blocked ? "已拉黑" : "正常" }}

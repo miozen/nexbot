@@ -33,7 +33,7 @@ describe("NB-04 Integration: Owner Auth, CSRF Protection, 9-Menu Admin API & Glo
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "6",
+      EXPECTED_SCHEMA_VERSION: "7",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
       ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET,
       ADMIN_RECOVERY_SECRET: RECOVERY_SECRET,

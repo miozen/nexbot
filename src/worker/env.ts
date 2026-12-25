@@ -15,6 +15,7 @@ export interface WorkerBindings {
   ADMIN_RECOVERY_SECRET?: string;
   ADMIN_RECOVERY_EXPIRES_AT?: string;
   TELEGRAM_API_BASE_URL?: string;
+  MEDIA_GROUP_SETTLE_MS?: string;
   MEMOS_BASE_URL?: string;
   MEMOS_TOKEN?: string;
   BACKUP_ENCRYPTION_KEY?: string;

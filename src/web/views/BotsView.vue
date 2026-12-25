@@ -273,7 +273,6 @@ onMounted(() => {
           <div class="stack" style="gap: 0.25rem">
             <div class="row">
               <strong>{{ bot.displayName }}</strong>
-              <code>{{ bot.botKey }}</code>
               <span
                 class="badge"
                 :class="
@@ -449,8 +448,10 @@ onMounted(() => {
           全局手动切换预检 → {{ precheckData.targetBot.displayName }}
         </h3>
         <p class="notice">
-          旧主用：<code>{{ precheckData.currentBot?.botKey ?? "无" }}</code> → 新主用：
-          <code>{{ precheckData.targetBot.botKey }}</code>
+          旧主用：<strong>{{ precheckData.currentBot?.displayName ?? "无" }}</strong>
+          <span v-if="precheckData.currentBot?.tgUsername"> (@{{ precheckData.currentBot.tgUsername }})</span>
+          → 新主用：<strong>{{ precheckData.targetBot.displayName }}</strong>
+          <span v-if="precheckData.targetBot.tgUsername"> (@{{ precheckData.targetBot.tgUsername }})</span>
         </p>
 
         <div class="stack">

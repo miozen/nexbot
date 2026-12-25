@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { apiRequest } from "../api/client";
+import {
+  formatLocalDateTime,
+  jobKindLabel,
+  targetKeyLabel,
+  targetStatusLabel,
+} from "../utils/format";
 
 interface JobTarget {
   id: string;
@@ -14,7 +20,9 @@ interface JobTarget {
 interface JobItem {
   id: string;
   serviceKey: string;
+  serviceDisplayName?: string;
   botId: string;
+  botDisplayName?: string;
   jobKind: string;
   logicalMessageKey: string | null;
   status: string;
@@ -214,8 +222,10 @@ onMounted(() => {
                 />
               </td>
               <td>
-                <code>{{ j.id }}</code> ({{ j.jobKind }})<br />
-                <span class="notice">{{ j.serviceKey }} · <code>{{ j.botId }}</code></span>
+                <strong>{{ j.serviceDisplayName || j.serviceKey }}</strong> · {{ jobKindLabel(j.jobKind) }}<br />
+                <span class="notice">
+                  机器人：{{ j.botDisplayName || j.botId }} · {{ formatLocalDateTime(j.createdAt) }}
+                </span>
               </td>
               <td>
                 <span
@@ -237,8 +247,8 @@ onMounted(() => {
               </td>
               <td>
                 <div v-for="t in j.targets" :key="t.id" class="notice">
-                  <code>{{ t.targetKey }}</code>: <strong>{{ t.status }}</strong>
-                  <span v-if="t.lastError"> ({{ t.lastError }})</span>
+                  {{ targetKeyLabel(t.targetKey) }}：<strong>{{ targetStatusLabel(t.status) }}</strong>
+                  <span v-if="t.lastError">（{{ t.lastError }}）</span>
                 </div>
               </td>
               <td>

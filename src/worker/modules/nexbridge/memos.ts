@@ -5,6 +5,7 @@ import {
 import type { WorkerBindings } from "../../env";
 import type { ServiceFetchFn } from "../../gateway/dispatcher";
 import type { TelegramApiClient } from "../../telegram/client";
+import { normalizeMemosBaseUrl, resolveNexBridgeMemosConfig } from "./config";
 
 export type MemosCallResult =
   | { ok: true; memoName: string }
@@ -98,6 +99,7 @@ async function callMemosJson(params: {
  * and create a Memos note (NB-D15: Memos service stays independent).
  */
 export async function createMemosNoteWithAttachments(params: {
+  db: D1Database;
   env: WorkerBindings;
   client: TelegramApiClient;
   content: string;
@@ -105,13 +107,14 @@ export async function createMemosNoteWithAttachments(params: {
   fileIds: string[];
   serviceFetch?: ServiceFetchFn;
 }): Promise<MemosCallResult> {
-  const baseUrl = params.env.MEMOS_BASE_URL?.trim() ?? "";
-  const token = params.env.MEMOS_TOKEN?.trim() ?? "";
+  const resolved = await resolveNexBridgeMemosConfig(params.db, params.env);
+  const baseUrl = resolved.baseUrl ?? "";
+  const token = resolved.token ?? "";
   if (!baseUrl || !token) {
     return {
       ok: false,
       status: "failed",
-      detail: "未配置 MEMOS_BASE_URL 或 MEMOS_TOKEN。",
+      detail: "未配置 Memos 地址或 Token（请在管理后台「应用 → NexBridge → Memos 配置」设置）。",
     };
   }
 
@@ -185,4 +188,50 @@ export async function createMemosNoteWithAttachments(params: {
         ? memoRes.data.name
         : "memos/created",
   };
+}
+
+/**
+ * Non-destructive Memos connectivity and token check (GET /api/v1/memos?pageSize=1).
+ */
+export async function testMemosConnection(params: {
+  baseUrl: string;
+  token: string;
+  serviceFetch?: ServiceFetchFn;
+}): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
+  const cleanBase = normalizeMemosBaseUrl(params.baseUrl);
+  const cleanToken = params.token.trim().replace(/^Bearer\s+/i, "");
+  if (!cleanBase || !cleanToken) {
+    return { ok: false, message: "请先配置 Memos 地址与 Access Token。" };
+  }
+  const fetcher: ServiceFetchFn =
+    params.serviceFetch ?? ((input, init) => fetch(input, init));
+  const url = `${cleanBase}/api/v1/memos?pageSize=1`;
+  try {
+    const resp = await fetcher(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${cleanToken}`,
+        Accept: "application/json",
+      },
+    });
+    if (!resp.ok) {
+      const body = (await resp.text()).slice(0, 160);
+      return {
+        ok: false,
+        message: sanitizeSensitiveMessage(
+          `Memos 返回 HTTP ${resp.status}${body ? `：${body}` : ""}`,
+          [cleanToken],
+        ),
+      };
+    }
+    return { ok: true, message: `连接成功（${cleanBase}）` };
+  } catch (err) {
+    return {
+      ok: false,
+      message: sanitizeSensitiveMessage(
+        err instanceof Error ? err.message : "连接 Memos 失败",
+        [cleanToken],
+      ),
+    };
+  }
 }
