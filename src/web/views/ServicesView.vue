@@ -1,5 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
+import {
+  REPEATABLE_SUFFIX_PATTERN,
+  type AllowedLocationKind,
+  type AppPurposeTemplate,
+} from "@shared/appCatalog";
 import { apiRequest } from "../api/client";
 
 interface ServiceItem {
@@ -12,6 +17,60 @@ interface ServiceItem {
   allowedActions: string[];
   allowedRouteKeys: string[];
   isEnabled: boolean;
+  bindingSummary?: {
+    boundCount: number;
+    requiredCount: number;
+    missingRequired: number;
+    status: "ready" | "incomplete" | "disabled";
+  };
+}
+
+interface ChatOption {
+  id: string;
+  chat_id: string;
+  topic_id: string | null;
+  chat_type: string;
+  title: string;
+  topic_title: string;
+  source?: "business" | "visitor_contact";
+}
+
+interface AppBindingItem {
+  id: string;
+  routeKey: string;
+  serviceKey: string;
+  direction: "inbound" | "outbound" | "bidirectional";
+  targetChatId: string | null;
+  targetTopicId: string | null;
+  commandPatterns: string[];
+  accessPolicy: "admin_only" | "bound_group" | "allowlist" | "public_contact";
+  priority: number;
+  isEnabled: boolean;
+  matchedTemplateKey: string | null;
+  isCustom: boolean;
+  ready: boolean;
+  callbackMissing: boolean;
+}
+
+interface AppBindingsPayload {
+  service: {
+    serviceKey: string;
+    displayName: string;
+    kind: "builtin" | "service_binding" | "http";
+    endpointUrl: string | null;
+    bindingName: string | null;
+    isEnabled: boolean;
+    allowedRouteKeys: string[];
+    hasCallbackChannel: boolean;
+  };
+  templates: AppPurposeTemplate[];
+  bindings: AppBindingItem[];
+  summary: {
+    boundCount: number;
+    requiredCount: number;
+    missingRequired: number;
+    status: "ready" | "incomplete" | "disabled";
+  };
 }
 
 const ACTION_OPTIONS: Array<{ value: string; label: string }> = [
@@ -28,8 +87,23 @@ const emit = defineEmits<{
 }>();
 
 const services = ref<ServiceItem[]>([]);
+const chatOptions = ref<ChatOption[]>([]);
 const showModal = ref(false);
 const editingService = ref<ServiceItem | null>(null);
+
+// App binding workbench state
+const activeAppKey = ref<string | null>(null);
+const appBindings = ref<AppBindingsPayload | null>(null);
+const loadingBindings = ref(false);
+const slotSelections = ref<Record<string, string>>({});
+const repeatableSuffix = ref<Record<string, string>>({});
+const repeatableChatPick = ref<Record<string, string>>({});
+const inlineTopicName = ref("");
+const creatingTopic = ref(false);
+const pendingTestConfirm = ref<{ routeKey: string; label: string; targetDesc: string } | null>(null);
+const customRouteKey = ref("");
+const customChatPick = ref("");
+const customDirection = ref<"outbound" | "inbound" | "bidirectional">("outbound");
 
 const key = ref("");
 const name = ref("");
@@ -48,16 +122,78 @@ const routesText = ref("*");
 const oneTimeSecrets = ref<{ apiToken: string; callbackSecret?: string } | null>(null);
 const busy = ref(false);
 
+const businessChats = computed(() =>
+  chatOptions.value.filter((c) => c.source !== "visitor_contact"),
+);
+
+const fixedTemplates = computed(
+  () => appBindings.value?.templates.filter((t) => !t.repeatable) ?? [],
+);
+
+const repeatableTemplates = computed(
+  () => appBindings.value?.templates.filter((t) => t.repeatable) ?? [],
+);
+
+const customBindings = computed(
+  () => appBindings.value?.bindings.filter((b) => b.isCustom) ?? [],
+);
+
 function kindLabel(k: ServiceItem["kind"]): string {
   if (k === "builtin") return "内置模块";
   if (k === "service_binding") return "Worker 直连";
   return "HTTP 回调";
 }
 
+function chatTypeLabel(chatType: string): string {
+  if (chatType === "private_topic") return "私聊话题";
+  if (chatType === "supergroup") return "超级群";
+  if (chatType === "group") return "普通群";
+  if (chatType === "channel") return "频道";
+  if (chatType === "private") return "私聊";
+  return chatType;
+}
+
 function formatActions(actions: string[]): string {
   if (!actions.length) return "无";
   const labelMap = new Map(ACTION_OPTIONS.map((o) => [o.value, o.label]));
   return actions.map((a) => labelMap.get(a) ?? a).join("、");
+}
+
+function summaryBadgeText(s: ServiceItem): string {
+  if (!s.isEnabled) return "已停用";
+  const sum = s.bindingSummary;
+  if (!sum) return "启用";
+  if (sum.status === "ready") return `已就绪 (${sum.boundCount})`;
+  if (sum.missingRequired > 0) return `还差 ${sum.missingRequired} 项必填`;
+  return "待绑定位置";
+}
+
+function summaryBadgeClass(s: ServiceItem): string {
+  if (!s.isEnabled) return "badge-err";
+  const sum = s.bindingSummary;
+  if (!sum || sum.status === "ready") return "badge-ok";
+  return "badge-warn";
+}
+
+function filteredChatsFor(allowed?: AllowedLocationKind[]): ChatOption[] {
+  if (!allowed || allowed.length === 0) return businessChats.value;
+  return businessChats.value.filter((c) =>
+    allowed.includes(c.chat_type as AllowedLocationKind),
+  );
+}
+
+function chatDisplayName(c: ChatOption): string {
+  return `[${chatTypeLabel(c.chat_type)}] ${c.topic_title || c.title || c.chat_id}`;
+}
+
+function bindingByRouteKey(routeKey: string): AppBindingItem | undefined {
+  return appBindings.value?.bindings.find((b) => b.routeKey === routeKey);
+}
+
+function bindingsForRepeatable(prefix: string): AppBindingItem[] {
+  return (
+    appBindings.value?.bindings.filter((b) => b.matchedTemplateKey === prefix) ?? []
+  );
 }
 
 function toggleAction(actionValue: string): void {
@@ -101,10 +237,191 @@ function openEditModal(svc: ServiceItem): void {
 
 async function load(): Promise<void> {
   try {
-    const res = await apiRequest<{ services: ServiceItem[] }>("/api/v1/services");
-    services.value = res.services;
+    const [sRes, cRes] = await Promise.all([
+      apiRequest<{ services: ServiceItem[] }>("/api/v1/services"),
+      apiRequest<{ chats: ChatOption[] }>("/api/v1/chats"),
+    ]);
+    services.value = sRes.services;
+    chatOptions.value = cRes.chats;
+    if (activeAppKey.value) {
+      await loadAppBindings(activeAppKey.value);
+    }
   } catch (err) {
     emit("notify", "err", err instanceof Error ? err.message : "加载应用列表失败");
+  }
+}
+
+async function loadAppBindings(serviceKey: string): Promise<void> {
+  activeAppKey.value = serviceKey;
+  loadingBindings.value = true;
+  try {
+    const payload = await apiRequest<AppBindingsPayload>(
+      `/api/v1/apps/${encodeURIComponent(serviceKey)}/bindings`,
+    );
+    appBindings.value = payload;
+    const nextSel: Record<string, string> = {};
+    for (const b of payload.bindings) {
+      const hit = businessChats.value.find(
+        (c) =>
+          c.chat_id === b.targetChatId &&
+          (c.topic_id ?? null) === (b.targetTopicId ?? null),
+      );
+      if (hit) {
+        nextSel[b.routeKey] = hit.id;
+      }
+    }
+    slotSelections.value = nextSel;
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "加载应用用途失败");
+  } finally {
+    loadingBindings.value = false;
+  }
+}
+
+async function saveBinding(
+  routeKey: string,
+  chatOptionId: string,
+  extra?: { direction?: "outbound" | "inbound" | "bidirectional" },
+): Promise<void> {
+  if (!activeAppKey.value) return;
+  const hit = businessChats.value.find((c) => c.id === chatOptionId);
+  if (!hit) {
+    emit("notify", "warn", "请先选择一个收发位置。");
+    return;
+  }
+  busy.value = true;
+  try {
+    const res = await apiRequest<{ addedToAllowedRouteKeys: boolean }>(
+      `/api/v1/apps/${encodeURIComponent(activeAppKey.value)}/bindings/${encodeURIComponent(routeKey)}`,
+      {
+        method: "PUT",
+        body: {
+          targetChatId: hit.chat_id,
+          targetTopicId: hit.topic_id ?? null,
+          ...(extra?.direction ? { direction: extra.direction } : {}),
+        },
+      },
+    );
+    emit(
+      "notify",
+      "ok",
+      res.addedToAllowedRouteKeys
+        ? "已保存位置绑定，并自动将其加入该应用的允许范围。"
+        : "已保存位置绑定。",
+    );
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "保存绑定失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function addRepeatableBinding(tpl: AppPurposeTemplate): Promise<void> {
+  const suffix = (repeatableSuffix.value[tpl.routeKey] ?? "").trim().toLowerCase();
+  if (!REPEATABLE_SUFFIX_PATTERN.test(suffix)) {
+    emit("notify", "err", "标识格式无效，请使用小写字母、数字、下划线或短横线。");
+    return;
+  }
+  const chatId = repeatableChatPick.value[tpl.routeKey] ?? "";
+  if (!chatId) {
+    emit("notify", "warn", "请先选择对应的群组或话题。");
+    return;
+  }
+  await saveBinding(`${tpl.routeKey}${suffix}`, chatId);
+  repeatableSuffix.value[tpl.routeKey] = "";
+  repeatableChatPick.value[tpl.routeKey] = "";
+}
+
+async function addCustomBinding(): Promise<void> {
+  const rk = customRouteKey.value.trim();
+  if (!rk) {
+    emit("notify", "warn", "请填写用途标识。");
+    return;
+  }
+  await saveBinding(rk, customChatPick.value, { direction: customDirection.value });
+  customRouteKey.value = "";
+  customChatPick.value = "";
+}
+
+async function removeBinding(routeKey: string): Promise<void> {
+  if (!activeAppKey.value) return;
+  busy.value = true;
+  try {
+    await apiRequest(
+      `/api/v1/apps/${encodeURIComponent(activeAppKey.value)}/bindings/${encodeURIComponent(routeKey)}`,
+      { method: "DELETE" },
+    );
+    emit("notify", "ok", "已解除该用途绑定。");
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "解除绑定失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+function requestTestBinding(routeKey: string, label: string): void {
+  const b = bindingByRouteKey(routeKey);
+  if (!b) {
+    emit("notify", "warn", "请先选择位置并点击「保存」后再测试。");
+    return;
+  }
+  if (b.direction === "inbound") {
+    void executeTestBinding(routeKey);
+    return;
+  }
+  const chat = businessChats.value.find(
+    (c) => c.chat_id === b.targetChatId && (c.topic_id ?? null) === (b.targetTopicId ?? null),
+  );
+  const isGroupOrChannel =
+    chat &&
+    (chat.chat_type === "group" ||
+      chat.chat_type === "supergroup" ||
+      chat.chat_type === "channel");
+  if (isGroupOrChannel) {
+    pendingTestConfirm.value = {
+      routeKey,
+      label,
+      targetDesc: chatDisplayName(chat),
+    };
+    return;
+  }
+  void executeTestBinding(routeKey);
+}
+
+async function executeTestBinding(routeKey: string): Promise<void> {
+  if (!activeAppKey.value) return;
+  pendingTestConfirm.value = null;
+  busy.value = true;
+  try {
+    const res = await apiRequest<{ mode: string; message: string }>(
+      `/api/v1/apps/${encodeURIComponent(activeAppKey.value)}/bindings/${encodeURIComponent(routeKey)}/test`,
+      { method: "POST" },
+    );
+    emit("notify", "ok", res.message);
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "测试失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function quickCreateTopic(): Promise<void> {
+  if (!inlineTopicName.value.trim()) return;
+  creatingTopic.value = true;
+  try {
+    await apiRequest("/api/v1/chats/topics", {
+      method: "POST",
+      body: { name: inlineTopicName.value.trim() },
+    });
+    inlineTopicName.value = "";
+    emit("notify", "ok", "已创建私聊业务话题，现在可直接从下拉框选中。");
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "创建话题失败");
+  } finally {
+    creatingTopic.value = false;
   }
 }
 
@@ -207,7 +524,7 @@ onMounted(() => {
     <header class="card-header">
       <div>
         <h2 class="title">应用</h2>
-        <p class="subtitle">管理已接入的内置模块与外部应用（如 NexBridge、NexSub）及其调用权限与凭证</p>
+        <p class="subtitle">在这里接入应用、直接为每个用途选择收发位置并一键测试连通性</p>
       </div>
       <button class="button" type="button" @click="openCreateModal">+ 接入应用</button>
     </header>
@@ -234,8 +551,7 @@ onMounted(() => {
               <th>应用名称</th>
               <th>连接方式</th>
               <th>允许能力</th>
-              <th>允许的消息去向</th>
-              <th>状态</th>
+              <th>就绪状态</th>
               <th>操作</th>
             </tr>
           </thead>
@@ -250,14 +566,21 @@ onMounted(() => {
                 <span class="notice">{{ s.bindingName || s.endpointUrl || "网关内置运行" }}</span>
               </td>
               <td>{{ formatActions(s.allowedActions) }}</td>
-              <td><code>{{ s.allowedRouteKeys.join(", ") || "全部 (*)" }}</code></td>
               <td>
-                <span class="badge" :class="s.isEnabled ? 'badge-ok' : 'badge-err'">
-                  {{ s.isEnabled ? "启用" : "停用" }}
+                <span class="badge" :class="summaryBadgeClass(s)">
+                  {{ summaryBadgeText(s) }}
                 </span>
               </td>
               <td>
                 <div class="actions-row">
+                  <button
+                    class="button button-sm"
+                    :class="activeAppKey === s.serviceKey ? 'button-ghost' : ''"
+                    type="button"
+                    @click="loadAppBindings(s.serviceKey)"
+                  >
+                    {{ activeAppKey === s.serviceKey ? "正在配置" : "配置用途" }}
+                  </button>
                   <button class="button button-ghost button-sm" type="button" @click="openEditModal(s)">
                     编辑
                   </button>
@@ -279,6 +602,305 @@ onMounted(() => {
         </table>
       </div>
     </section>
+
+    <!-- UX-04: In-Page App Purpose Binding Workbench -->
+    <section v-if="appBindings" class="card stack">
+      <div class="card-header">
+        <div>
+          <h3 class="section-title">
+            {{ appBindings.service.displayName }} · 用途与收发位置配置
+          </h3>
+          <p class="notice">
+            为每个用途选择对应的收发位置，点击「保存」后即可直接点击「测试」验证效果。
+          </p>
+        </div>
+        <button class="button button-ghost button-sm" type="button" @click="activeAppKey = null; appBindings = null">
+          收起面板
+        </button>
+      </div>
+
+      <div v-if="loadingBindings" class="notice">正在加载用途配置...</div>
+
+      <template v-else>
+        <!-- Quick create private topic inline -->
+        <div class="card-subtle row" style="justify-content: space-between; flex-wrap: wrap">
+          <span class="notice">还没有专用私聊话题？可直接在这里新建，新建后会立刻出现在下方下拉框中：</span>
+          <form class="row" @submit.prevent="quickCreateTopic">
+            <input
+              v-model="inlineTopicName"
+              style="padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+              placeholder="输入话题名称"
+            />
+            <button class="button button-ghost button-sm" type="submit" :disabled="creatingTopic">
+              + 新建私聊话题
+            </button>
+          </form>
+        </div>
+
+        <!-- Fixed Catalog Purposes -->
+        <div v-if="fixedTemplates.length > 0" class="stack">
+          <article v-for="tpl in fixedTemplates" :key="tpl.routeKey" class="list-item" style="flex-wrap: wrap">
+            <div class="stack" style="gap: 0.25rem; flex: 1; min-width: 240px">
+              <div class="row">
+                <strong>{{ tpl.label }}</strong>
+                <span class="badge badge-muted">{{ tpl.directionHint }}</span>
+                <span v-if="tpl.required" class="badge badge-warn">必填</span>
+                <span
+                  class="badge"
+                  :class="bindingByRouteKey(tpl.routeKey)?.ready ? 'badge-ok' : 'badge-muted'"
+                >
+                  {{ bindingByRouteKey(tpl.routeKey)?.ready ? "已就绪" : "未绑定" }}
+                </span>
+              </div>
+              <p class="notice">{{ tpl.description }}</p>
+            </div>
+
+            <div class="row" style="flex-wrap: wrap">
+              <select
+                v-model="slotSelections[tpl.routeKey]"
+                style="min-width: 220px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+              >
+                <option value="">-- 选择收发位置 --</option>
+                <option
+                  v-for="c in filteredChatsFor(tpl.allowedLocations)"
+                  :key="c.id"
+                  :value="c.id"
+                >
+                  {{ chatDisplayName(c) }}
+                </option>
+              </select>
+              <button
+                class="button button-sm"
+                type="button"
+                :disabled="busy || !slotSelections[tpl.routeKey]"
+                @click="saveBinding(tpl.routeKey, slotSelections[tpl.routeKey] || '')"
+              >
+                保存
+              </button>
+              <button
+                v-if="bindingByRouteKey(tpl.routeKey)"
+                class="button button-ghost button-sm"
+                type="button"
+                :disabled="busy"
+                @click="requestTestBinding(tpl.routeKey, tpl.label)"
+              >
+                测试
+              </button>
+              <button
+                v-if="bindingByRouteKey(tpl.routeKey)"
+                class="button button-danger button-sm"
+                type="button"
+                :disabled="busy"
+                @click="removeBinding(tpl.routeKey)"
+              >
+                解绑
+              </button>
+            </div>
+          </article>
+        </div>
+
+        <!-- Repeatable Catalog Purposes (e.g. NexSub Car Groups) -->
+        <div v-for="tpl in repeatableTemplates" :key="tpl.routeKey" class="card-subtle stack">
+          <div class="row">
+            <strong>{{ tpl.label }}</strong>
+            <span class="badge badge-muted">{{ tpl.directionHint }}</span>
+            <span
+              v-if="tpl.requiresCallbackEndpoint && !appBindings.service.hasCallbackChannel"
+              class="badge badge-warn"
+            >
+              未配置回调地址，按钮点击暂无法回传
+            </span>
+          </div>
+          <p class="notice">{{ tpl.description }}</p>
+
+          <div
+            v-for="b in bindingsForRepeatable(tpl.routeKey)"
+            :key="b.id"
+            class="list-item"
+            style="background: var(--surface); flex-wrap: wrap"
+          >
+            <div class="row">
+              <strong>{{ b.routeKey.slice(tpl.routeKey.length) }}</strong>
+              <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
+                {{ b.callbackMissing ? "缺回调地址" : b.ready ? "已就绪" : "待绑定" }}
+              </span>
+            </div>
+            <div class="row" style="flex-wrap: wrap">
+              <select
+                v-model="slotSelections[b.routeKey]"
+                style="min-width: 210px; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+              >
+                <option value="">-- 选择群组 --</option>
+                <option
+                  v-for="c in filteredChatsFor(tpl.allowedLocations)"
+                  :key="c.id"
+                  :value="c.id"
+                >
+                  {{ chatDisplayName(c) }}
+                </option>
+              </select>
+              <button
+                class="button button-sm"
+                type="button"
+                :disabled="busy || !slotSelections[b.routeKey]"
+                @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
+              >
+                保存
+              </button>
+              <button
+                class="button button-ghost button-sm"
+                type="button"
+                :disabled="busy"
+                @click="requestTestBinding(b.routeKey, `${tpl.label} (${b.routeKey.slice(tpl.routeKey.length)})`)"
+              >
+                测试
+              </button>
+              <button
+                class="button button-danger button-sm"
+                type="button"
+                :disabled="busy"
+                @click="removeBinding(b.routeKey)"
+              >
+                移除
+              </button>
+            </div>
+          </div>
+
+          <div class="row" style="flex-wrap: wrap">
+            <input
+              v-model="repeatableSuffix[tpl.routeKey]"
+              style="width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+              :placeholder="tpl.suffixPlaceholder || '填写英文标识'"
+            />
+            <select
+              v-model="repeatableChatPick[tpl.routeKey]"
+              style="min-width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+            >
+              <option value="">-- 选择群组或话题 --</option>
+              <option
+                v-for="c in filteredChatsFor(tpl.allowedLocations)"
+                :key="c.id"
+                :value="c.id"
+              >
+                {{ chatDisplayName(c) }}
+              </option>
+            </select>
+            <button
+              class="button button-sm"
+              type="button"
+              :disabled="busy"
+              @click="addRepeatableBinding(tpl)"
+            >
+              + 添加
+            </button>
+          </div>
+        </div>
+
+        <!-- Custom / Third-party Purposes -->
+        <div v-if="customBindings.length > 0 || appBindings.templates.length === 0" class="stack">
+          <h4 class="section-title" style="font-size: 0.88rem">自定义用途</h4>
+          <article
+            v-for="b in customBindings"
+            :key="b.id"
+            class="list-item"
+            style="flex-wrap: wrap"
+          >
+            <div class="row">
+              <code>{{ b.routeKey }}</code>
+              <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
+                {{ b.ready ? "已就绪" : "未就绪" }}
+              </span>
+            </div>
+            <div class="row" style="flex-wrap: wrap">
+              <select
+                v-model="slotSelections[b.routeKey]"
+                style="min-width: 210px; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+              >
+                <option value="">-- 选择收发位置 --</option>
+                <option v-for="c in businessChats" :key="c.id" :value="c.id">
+                  {{ chatDisplayName(c) }}
+                </option>
+              </select>
+              <button
+                class="button button-sm"
+                type="button"
+                :disabled="busy || !slotSelections[b.routeKey]"
+                @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
+              >
+                保存
+              </button>
+              <button
+                class="button button-ghost button-sm"
+                type="button"
+                :disabled="busy"
+                @click="requestTestBinding(b.routeKey, b.routeKey)"
+              >
+                测试
+              </button>
+              <button
+                class="button button-danger button-sm"
+                type="button"
+                :disabled="busy"
+                @click="removeBinding(b.routeKey)"
+              >
+                解绑
+              </button>
+            </div>
+          </article>
+
+          <div v-if="appBindings.templates.length === 0" class="row" style="flex-wrap: wrap">
+            <input
+              v-model="customRouteKey"
+              style="width: 190px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+              placeholder="用途标识（如 app.notify）"
+            />
+            <select
+              v-model="customDirection"
+              style="padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+            >
+              <option value="outbound">发送通知</option>
+              <option value="inbound">接收消息</option>
+              <option value="bidirectional">收发都要</option>
+            </select>
+            <select
+              v-model="customChatPick"
+              style="min-width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+            >
+              <option value="">-- 选择收发位置 --</option>
+              <option v-for="c in businessChats" :key="c.id" :value="c.id">
+                {{ chatDisplayName(c) }}
+              </option>
+            </select>
+            <button class="button button-sm" type="button" :disabled="busy" @click="addCustomBinding">
+              + 添加用途
+            </button>
+          </div>
+        </div>
+      </template>
+    </section>
+
+    <!-- Secondary confirmation modal before sending test message to group/channel -->
+    <div v-if="pendingTestConfirm" class="modal-backdrop" @click.self="pendingTestConfirm = null">
+      <div class="modal-dialog stack">
+        <h3 class="section-title">确认发送测试消息</h3>
+        <p class="notice">
+          即将向 <strong>{{ pendingTestConfirm.targetDesc }}</strong>（用途：{{ pendingTestConfirm.label }}）发送一条真实 Telegram 测试消息，群内成员或频道订阅者可见。确认继续吗？
+        </p>
+        <div class="actions-row">
+          <button
+            class="button"
+            type="button"
+            :disabled="busy"
+            @click="executeTestBinding(pendingTestConfirm.routeKey)"
+          >
+            确认发送测试消息
+          </button>
+          <button class="button button-ghost" type="button" @click="pendingTestConfirm = null">
+            取消
+          </button>
+        </div>
+      </div>
+    </div>
 
     <div v-if="showModal" class="modal-backdrop" @click.self="showModal = false">
       <div class="modal-dialog stack">
@@ -333,8 +955,8 @@ onMounted(() => {
           </div>
 
           <label class="field">
-            <span>允许使用的消息去向标识（逗号分隔，填 * 表示不限制）</span>
-            <input v-model="routesText" placeholder="例如 * 或 nexsub.admin.dm, nexsub.group.*" />
+            <span>允许使用的用途标识（逗号分隔，填 * 表示不限制）</span>
+            <input v-model="routesText" placeholder="例如 * 或 nexsub.admin.dm, nexsub.car.*" />
           </label>
           <div class="actions-row">
             <button class="button" type="submit" :disabled="busy">

@@ -49,6 +49,23 @@ const emit = defineEmits<{
 
 const loading = ref(true);
 const data = ref<OverviewData | null>(null);
+const bindCodeLoading = ref(false);
+const bindCodeResult = ref<{ code: string; expiresAt: string } | null>(null);
+
+async function generateInlineBindCode(): Promise<void> {
+  bindCodeLoading.value = true;
+  try {
+    bindCodeResult.value = await apiRequest<{ code: string; expiresAt: string }>(
+      "/api/v1/settings/bind-code",
+      { method: "POST" },
+    );
+    emit("notify", "ok", "已生成一次性 /bind 绑定码（10 分钟有效）。");
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "生成绑定码失败");
+  } finally {
+    bindCodeLoading.value = false;
+  }
+}
 
 const setupSteps = computed(() => {
   const s = data.value?.setup;
@@ -92,12 +109,12 @@ const setupSteps = computed(() => {
     {
       key: "route",
       done: routeReady,
-      title: "4. 配置第一条消息去向",
+      title: "4. 配置应用用途并测试",
       desc: routeReady
         ? `已启用 ${s?.enabledRouteCount ?? 0} 条消息去向规则。`
-        : "选择 NexBridge 同步或 NexSub 通知场景，将位置与应用连起来。",
-      actionLabel: "配置消息去向",
-      target: "routes",
+        : "前往「应用」选择 NexBridge 或 NexSub，绑定收发位置并点击测试。",
+      actionLabel: "前往应用配置",
+      target: "services",
     },
   ];
 });
@@ -179,11 +196,27 @@ onMounted(() => {
                 </span>
               </div>
               <p class="notice">{{ step.desc }}</p>
+              <div
+                v-if="step.key === 'admin' && bindCodeResult && !step.done"
+                class="ok-box"
+                style="font-size: 0.78rem; padding: 0.45rem 0.6rem"
+              >
+                私聊机器人发送：<code>/bind {{ bindCodeResult.code }}</code>
+              </div>
             </div>
-            <div>
+            <div class="actions-row">
+              <button
+                v-if="step.key === 'admin' && !step.done"
+                class="button button-sm"
+                type="button"
+                :disabled="bindCodeLoading"
+                @click="generateInlineBindCode"
+              >
+                {{ bindCodeLoading ? "生成中..." : "一键生成绑定码" }}
+              </button>
               <button
                 class="button button-sm"
-                :class="step.done ? 'button-ghost' : ''"
+                :class="step.done || step.key === 'admin' ? 'button-ghost' : ''"
                 type="button"
                 @click="emit('navigate', step.target)"
               >
