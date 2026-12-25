@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { apiRequest } from "../api/client";
+import { formatLocalDateTime } from "../utils/format";
 
 const emit = defineEmits<{
   notify: [kind: "ok" | "warn" | "err", message: string];
@@ -205,7 +206,7 @@ onMounted(() => {
             <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
           </svg>
         </button>
-        <span class="notice">（有效期至 {{ bindCodeResult.expiresAt.slice(0, 19).replace("T", " ") }} UTC）</span>
+        <span class="notice">（有效期至 {{ formatLocalDateTime(bindCodeResult.expiresAt) }}）</span>
       </div>
 
       <form class="stack" @submit.prevent="saveSettings">
