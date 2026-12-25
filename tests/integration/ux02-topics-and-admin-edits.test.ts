@@ -283,5 +283,30 @@ describe("UX-02 Integration: Topic Auto-Capture, Visitor Source Badge & Admin Ed
     expect(editedRoute?.direction).toBe("bidirectional");
     expect(editedRoute?.commandPatterns).toEqual(["sync", "status"]);
     expect(editedRoute?.priority).toBe(50);
+
+    // 9. GET /api/v1/overview returns accurate setup checklist counts (excluding visitor topic)
+    const overviewRes = await app.fetch(
+      new Request("https://nexbot.example/api/v1/overview", {
+        method: "GET",
+        headers: { Cookie: cookie },
+      }),
+      cfgEnv,
+    );
+    expect(overviewRes.status).toBe(200);
+    const overviewJson = (await overviewRes.json()) as {
+      data: {
+        setup: {
+          hasActiveBot: boolean;
+          webhookVerified: boolean;
+          adminBound: boolean;
+          businessChatCount: number;
+          enabledRouteCount: number;
+        };
+      };
+    };
+    expect(overviewJson.data.setup.hasActiveBot).toBe(true);
+    expect(overviewJson.data.setup.webhookVerified).toBe(true);
+    expect(overviewJson.data.setup.businessChatCount).toBe(1);
+    expect(overviewJson.data.setup.enabledRouteCount).toBe(1);
   });
 });

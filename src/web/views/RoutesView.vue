@@ -31,6 +31,96 @@ interface ChatOption {
   source?: "business" | "visitor_contact";
 }
 
+type ScenarioKey =
+  | "nb_inbox"
+  | "nb_pub"
+  | "nb_prv"
+  | "nexsub_dm"
+  | "group_notify"
+  | "group_command"
+  | "custom";
+
+interface ScenarioDef {
+  key: ScenarioKey;
+  title: string;
+  desc: string;
+  defaultRouteKey: string;
+  preferredService: string;
+  direction: RouteItem["direction"];
+  accessPolicy: RouteItem["accessPolicy"];
+  defaultCommands: string;
+  locationHint: string;
+}
+
+const SCENARIOS: ScenarioDef[] = [
+  {
+    key: "nb_inbox",
+    title: "NexBridge 笔记收集箱",
+    desc: "你在指定私聊话题发图文或想法，自动暂存并弹出标签按钮。",
+    defaultRouteKey: "nexbridge.inbox",
+    preferredService: "nexbridge_builtin",
+    direction: "inbound",
+    accessPolicy: "admin_only",
+    defaultCommands: "",
+    locationHint: "请选择管理员私聊中的业务话题（如「NexBridge 内容同步」）",
+  },
+  {
+    key: "nb_pub",
+    title: "NexBridge 公开同步频道",
+    desc: "点击「公开同步」后，将整理好的图文发布到公开频道。",
+    defaultRouteKey: "nexbridge.channel.public",
+    preferredService: "nexbridge_builtin",
+    direction: "outbound",
+    accessPolicy: "admin_only",
+    defaultCommands: "",
+    locationHint: "请选择用于公开归档的 Telegram 频道",
+  },
+  {
+    key: "nb_prv",
+    title: "NexBridge 私有存档频道",
+    desc: "点击「私有同步」后，仅发布到你个人的私有存档频道。",
+    defaultRouteKey: "nexbridge.channel.private",
+    preferredService: "nexbridge_builtin",
+    direction: "outbound",
+    accessPolicy: "admin_only",
+    defaultCommands: "",
+    locationHint: "请选择仅自己可见的私有频道",
+  },
+  {
+    key: "nexsub_dm",
+    title: "NexSub 管理员通知",
+    desc: "账单到期、成员上车/下车等提醒推送给管理员本人。",
+    defaultRouteKey: "nexsub.admin.dm",
+    preferredService: "nexsub",
+    direction: "outbound",
+    accessPolicy: "admin_only",
+    defaultCommands: "",
+    locationHint: "请选择管理员私聊或专用通知话题",
+  },
+  {
+    key: "group_notify",
+    title: "群组通知（含按钮回传）",
+    desc: "应用向合租群发送续费提醒等带按钮消息，成员点击按钮自动回传应用。",
+    defaultRouteKey: "nexsub.group.notify",
+    preferredService: "nexsub",
+    direction: "outbound",
+    accessPolicy: "bound_group",
+    defaultCommands: "",
+    locationHint: "请选择要接收通知的群组或超级群话题",
+  },
+  {
+    key: "group_command",
+    title: "群组命令交互",
+    desc: "群成员发送指定 /命令 时，交给对应应用处理并回复。",
+    defaultRouteKey: "app.group.command",
+    preferredService: "nexsub",
+    direction: "bidirectional",
+    accessPolicy: "bound_group",
+    defaultCommands: "status, help",
+    locationHint: "请选择启用命令交互的群组或话题",
+  },
+];
+
 const emit = defineEmits<{
   notify: [kind: "ok" | "warn" | "err", message: string];
 }>();
@@ -40,6 +130,7 @@ const serviceOptions = ref<ServiceOption[]>([]);
 const chatOptions = ref<ChatOption[]>([]);
 const showModal = ref(false);
 const editingRoute = ref<RouteItem | null>(null);
+const selectedScenario = ref<ScenarioKey>("nb_inbox");
 
 const selectedChatOptionId = ref("");
 const routeKey = ref("");
@@ -57,6 +148,10 @@ const businessChatOptions = computed(() =>
   chatOptions.value.filter((c) => c.source !== "visitor_contact"),
 );
 
+const activeScenarioDef = computed(
+  () => SCENARIOS.find((s) => s.key === selectedScenario.value) ?? null,
+);
+
 function chatTypeLabel(chatType: string): string {
   if (chatType === "private_topic") return "私聊话题";
   if (chatType === "supergroup") return "超级群";
@@ -68,7 +163,7 @@ function chatTypeLabel(chatType: string): string {
 
 function directionLabel(d: RouteItem["direction"]): string {
   if (d === "bidirectional") return "双向收发";
-  if (d === "outbound") return "应用发通知";
+  if (d === "outbound") return "发送通知（含按钮回传）";
   return "接收消息给应用";
 }
 
@@ -98,34 +193,75 @@ function resolveLocationName(chatId: string | null, topicId: string | null): str
   return "";
 }
 
-function applyPreset(
-  preset: "nb_inbox" | "nb_pub" | "nb_prv" | "nexsub_dm",
-): void {
-  if (preset === "nb_inbox") {
-    routeKey.value = "nexbridge.inbox";
-    serviceKey.value = "nexbridge_builtin";
-    direction.value = "inbound";
-    accessPolicy.value = "admin_only";
-    commandsText.value = "";
-  } else if (preset === "nb_pub") {
-    routeKey.value = "nexbridge.channel.public";
-    serviceKey.value = "nexbridge_builtin";
-    direction.value = "outbound";
-    accessPolicy.value = "admin_only";
-    commandsText.value = "";
-  } else if (preset === "nb_prv") {
-    routeKey.value = "nexbridge.channel.private";
-    serviceKey.value = "nexbridge_builtin";
-    direction.value = "outbound";
-    accessPolicy.value = "admin_only";
-    commandsText.value = "";
-  } else if (preset === "nexsub_dm") {
-    routeKey.value = "nexsub.admin.dm";
-    serviceKey.value = "nexsub";
-    direction.value = "outbound";
-    accessPolicy.value = "admin_only";
-    commandsText.value = "";
+function describeRoutePlain(r: {
+  serviceKey: string;
+  direction: RouteItem["direction"];
+  targetChatId: string | null;
+  targetTopicId: string | null;
+  commandPatterns: string[];
+  accessPolicy: RouteItem["accessPolicy"];
+}): string {
+  const svcName = resolveServiceName(r.serviceKey);
+  const locName =
+    resolveLocationName(r.targetChatId, r.targetTopicId) ||
+    (r.targetChatId
+      ? `${r.targetChatId}${r.targetTopicId ? ` / #${r.targetTopicId}` : ""}`
+      : "尚未选择位置");
+  const cmds = r.commandPatterns.map((c) => `/${c}`).join("、");
+
+  if (r.direction === "outbound") {
+    return `「${svcName}」发送的通知（含按钮点击回传）将投递到「${locName}」。`;
   }
+  if (r.direction === "inbound") {
+    const cmdPart = cmds ? `发送 ${cmds} 命令时` : "发送消息时";
+    return `当「${policyLabel(r.accessPolicy)}」在「${locName}」${cmdPart}，交给「${svcName}」处理。`;
+  }
+  const cmdPart = cmds ? `（命令：${cmds}）` : "";
+  return `「${locName}」与「${svcName}」双向收发${cmdPart}，允许「${policyLabel(r.accessPolicy)}」触发。`;
+}
+
+const liveRulePreview = computed(() =>
+  describeRoutePlain({
+    serviceKey: serviceKey.value,
+    direction: direction.value,
+    targetChatId: targetChatId.value.trim() || null,
+    targetTopicId: targetTopicId.value.trim() || null,
+    commandPatterns: commandsText.value
+      .split(",")
+      .map((x) => x.trim().replace(/^\//, ""))
+      .filter(Boolean),
+    accessPolicy: accessPolicy.value,
+  }),
+);
+
+function pickScenario(key: ScenarioKey): void {
+  selectedScenario.value = key;
+  const def = SCENARIOS.find((s) => s.key === key);
+  if (!def) return;
+  routeKey.value = def.defaultRouteKey;
+  direction.value = def.direction;
+  accessPolicy.value = def.accessPolicy;
+  commandsText.value = def.defaultCommands;
+  if (serviceOptions.value.some((s) => s.serviceKey === def.preferredService)) {
+    serviceKey.value = def.preferredService;
+  } else if (serviceOptions.value.length > 0) {
+    serviceKey.value = serviceOptions.value[0]?.serviceKey ?? def.preferredService;
+  }
+}
+
+function openWizardWithScenario(key: ScenarioKey): void {
+  editingRoute.value = null;
+  selectedChatOptionId.value = "";
+  targetChatId.value = "";
+  targetTopicId.value = "";
+  allowlistText.value = "";
+  priority.value = 100;
+  pickScenario(key);
+  showModal.value = true;
+}
+
+function openCreateModal(): void {
+  openWizardWithScenario("nb_inbox");
 }
 
 function onPickChatOption(): void {
@@ -135,23 +271,9 @@ function onPickChatOption(): void {
   targetTopicId.value = hit.topic_id ?? "";
 }
 
-function openCreateModal(): void {
-  editingRoute.value = null;
-  selectedChatOptionId.value = "";
-  routeKey.value = "";
-  serviceKey.value = serviceOptions.value[0]?.serviceKey ?? "nexbridge_builtin";
-  direction.value = "bidirectional";
-  targetChatId.value = "";
-  targetTopicId.value = "";
-  commandsText.value = "";
-  accessPolicy.value = "admin_only";
-  allowlistText.value = "";
-  priority.value = 100;
-  showModal.value = true;
-}
-
 function openEditModal(r: RouteItem): void {
   editingRoute.value = r;
+  selectedScenario.value = "custom";
   routeKey.value = r.routeKey;
   serviceKey.value = r.serviceKey;
   direction.value = r.direction;
@@ -191,7 +313,7 @@ async function submitRoute(): Promise<void> {
   busy.value = true;
   const commands = commandsText.value
     .split(",")
-    .map((x) => x.trim())
+    .map((x) => x.trim().replace(/^\//, ""))
     .filter(Boolean);
   const allowlist = allowlistText.value
     .split(",")
@@ -283,54 +405,85 @@ onMounted(() => {
     <header class="card-header">
       <div>
         <h2 class="title">消息去向</h2>
-        <p class="subtitle">把「收发位置」与「应用」连起来：决定哪里的消息交给哪个应用，以及应用通知发往哪里</p>
+        <p class="subtitle">先选一个使用场景，再选要绑定的收发位置，即可完成应用与 Telegram 的连接</p>
       </div>
       <button class="button" type="button" @click="openCreateModal">+ 新建消息去向</button>
     </header>
 
+    <!-- UX-03: Quick Scenario Cards -->
     <section class="card stack">
+      <div class="card-header">
+        <div>
+          <h3 class="section-title">常用场景一键配置</h3>
+          <p class="notice">不确定参数怎么填？直接点选下方场景，系统会自动填好方向、权限与默认标识，您只需选好收发位置。</p>
+        </div>
+      </div>
+      <div class="scenario-grid">
+        <button
+          v-for="sc in SCENARIOS"
+          :key="sc.key"
+          type="button"
+          class="scenario-card"
+          @click="openWizardWithScenario(sc.key)"
+        >
+          <span class="scenario-title">{{ sc.title }}</span>
+          <span class="scenario-desc">{{ sc.desc }}</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="card stack">
+      <div class="card-header">
+        <h3 class="section-title">已配置的消息去向（{{ routes.length }}）</h3>
+      </div>
+
       <p v-if="routes.length === 0" class="notice">
-        暂无消息去向规则。点击右上角「新建消息去向」，可使用常用场景一键预设快速完成配置。
+        暂无消息去向规则。点击上方任意场景卡片即可快速开始配置。
       </p>
       <div v-else class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
-              <th>优先级</th>
-              <th>归属应用与标识</th>
-              <th>方向与收发位置</th>
-              <th>触发命令</th>
-              <th>谁可使用</th>
+              <th>归属应用与去向说明</th>
+              <th>收发位置</th>
+              <th>方向与权限</th>
               <th>状态</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="r in routes" :key="r.id">
-              <td>{{ r.priority }}</td>
               <td>
-                <strong>{{ resolveServiceName(r.serviceKey) }}</strong><br />
-                <code>{{ r.routeKey }}</code>
+                <strong>{{ resolveServiceName(r.serviceKey) }}</strong>
+                <code style="margin-left: 0.4rem">{{ r.routeKey }}</code>
+                <div class="notice" style="margin-top: 0.25rem">
+                  {{ describeRoutePlain(r) }}
+                </div>
               </td>
               <td>
-                <span class="badge badge-muted">{{ directionLabel(r.direction) }}</span>
                 <span
                   v-if="(r.direction === 'outbound' || r.direction === 'bidirectional') && !r.targetChatId"
                   class="badge badge-warn"
-                  style="margin-left: 0.35rem"
                 >
                   待重新绑定位置
                 </span>
-                <div v-if="resolveLocationName(r.targetChatId, r.targetTopicId)" style="margin-top: 0.2rem">
-                  <strong>{{ resolveLocationName(r.targetChatId, r.targetTopicId) }}</strong>
-                </div>
-                <div class="notice">
-                  <code>{{ r.targetChatId ?? "未绑定位置" }}</code>
-                  <span v-if="r.targetTopicId"> / <code>#{{ r.targetTopicId }}</code></span>
+                <template v-else>
+                  <strong>{{ resolveLocationName(r.targetChatId, r.targetTopicId) || "手动编号" }}</strong>
+                  <div class="notice">
+                    <code>{{ r.targetChatId ?? "任意位置" }}</code>
+                    <span v-if="r.targetTopicId"> / <code>#{{ r.targetTopicId }}</code></span>
+                  </div>
+                </template>
+              </td>
+              <td>
+                <div class="stack" style="gap: 0.25rem">
+                  <span class="badge badge-muted">{{ directionLabel(r.direction) }}</span>
+                  <span class="badge badge-warn">{{ policyLabel(r.accessPolicy) }}</span>
+                  <span v-if="r.commandPatterns.length > 0" class="notice">
+                    命令：<code>{{ r.commandPatterns.map((c) => `/${c}`).join(", ") }}</code>
+                  </span>
                 </div>
               </td>
-              <td><code>{{ r.commandPatterns.map((c) => `/${c}`).join(", ") || "全部消息" }}</code></td>
-              <td><span class="badge badge-warn">{{ policyLabel(r.accessPolicy) }}</span></td>
               <td>
                 <span class="badge" :class="r.isEnabled ? 'badge-ok' : 'badge-err'">
                   {{ r.isEnabled ? "启用" : "停用" }}
@@ -355,107 +508,122 @@ onMounted(() => {
       </div>
     </section>
 
+    <!-- UX-03: Scenario-First Create / Edit Modal -->
     <div v-if="showModal" class="modal-backdrop" @click.self="showModal = false">
       <div class="modal-dialog stack">
-        <h3 class="section-title">{{ editingRoute ? "编辑消息去向" : "新建消息去向" }}</h3>
-
-        <div v-if="!editingRoute" class="card-subtle stack" style="gap: 0.4rem">
-          <strong style="font-size: 0.82rem">常用场景一键预设（点击自动填入推荐参数）：</strong>
-          <div class="actions-row">
-            <button class="button button-ghost button-sm" type="button" @click="applyPreset('nb_inbox')">
-              NexBridge 暂存入口
-            </button>
-            <button class="button button-ghost button-sm" type="button" @click="applyPreset('nb_pub')">
-              NexBridge 公开频道
-            </button>
-            <button class="button button-ghost button-sm" type="button" @click="applyPreset('nb_prv')">
-              NexBridge 私有频道
-            </button>
-            <button class="button button-ghost button-sm" type="button" @click="applyPreset('nexsub_dm')">
-              NexSub 管理员通知
-            </button>
-          </div>
-        </div>
+        <h3 class="section-title">{{ editingRoute ? "编辑消息去向" : "配置消息去向" }}</h3>
 
         <form class="stack" @submit.prevent="submitRoute">
-          <div class="form-grid">
-            <label class="field">
-              <span>去向标识（供应用调用）</span>
-              <input
-                v-model="routeKey"
-                required
-                :disabled="Boolean(editingRoute)"
-                placeholder="例如 nexbridge.inbox"
-              />
-            </label>
-            <label class="field">
-              <span>归属应用</span>
-              <select v-model="serviceKey" required :disabled="Boolean(editingRoute)">
-                <option v-for="s in serviceOptions" :key="s.serviceKey" :value="s.serviceKey">
-                  {{ s.displayName }} ({{ s.serviceKey }})
-                </option>
-              </select>
-            </label>
+          <div v-if="!editingRoute" class="field">
+            <span>① 选择使用场景</span>
+            <select
+              :value="selectedScenario"
+              @change="pickScenario(($event.target as HTMLSelectElement).value as ScenarioKey)"
+            >
+              <option v-for="sc in SCENARIOS" :key="sc.key" :value="sc.key">
+                {{ sc.title }}
+              </option>
+              <option value="custom">自定义高级规则</option>
+            </select>
+            <span v-if="activeScenarioDef" class="notice">{{ activeScenarioDef.desc }}</span>
           </div>
 
-          <label v-if="businessChatOptions.length > 0" class="field">
-            <span>从「收发位置」直接选择（已自动过滤访客私信话题）</span>
-            <select v-model="selectedChatOptionId" @change="onPickChatOption">
-              <option value="">-- 选择已登记或自动发现的业务位置 --</option>
-              <option v-for="c in businessChatOptions" :key="c.id" :value="c.id">
-                [{{ chatTypeLabel(c.chat_type) }}] {{ c.topic_title || c.title || c.chat_id }} ({{ c.chat_id }}{{ c.topic_id ? ` / #${c.topic_id}` : "" }})
+          <label class="field">
+            <span>{{ editingRoute ? "归属应用" : "② 归属应用" }}</span>
+            <select v-model="serviceKey" required :disabled="Boolean(editingRoute)">
+              <option v-for="s in serviceOptions" :key="s.serviceKey" :value="s.serviceKey">
+                {{ s.displayName }}（{{ s.serviceKey }}）
               </option>
             </select>
           </label>
 
-          <div class="form-grid">
-            <label class="field">
-              <span>目标会话编号（Chat ID）</span>
-              <input v-model="targetChatId" placeholder="例如 -100123456 或管理员私聊编号" />
-            </label>
-            <label class="field">
-              <span>目标话题编号（Topic ID，可选）</span>
-              <input v-model="targetTopicId" placeholder="私聊话题或超级群话题编号，留空表示整个会话" />
-            </label>
-          </div>
-
-          <div class="form-grid">
-            <label class="field">
-              <span>消息方向</span>
-              <select v-model="direction">
-                <option value="bidirectional">双向收发（Telegram ↔ 应用）</option>
-                <option value="outbound">应用发通知（应用 → Telegram）</option>
-                <option value="inbound">接收消息给应用（Telegram → 应用）</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>谁可使用</span>
-              <select v-model="accessPolicy">
-                <option value="admin_only">仅管理员（推荐用于私人应用）</option>
-                <option value="bound_group">已绑定群组成员</option>
-                <option value="allowlist">指定白名单用户</option>
-                <option value="public_contact">公开访客</option>
-              </select>
-            </label>
-          </div>
-
-          <div class="form-grid">
-            <label class="field">
-              <span>触发命令（可选，逗号分隔，不含 /）</span>
-              <input v-model="commandsText" placeholder="例如 register, help" />
-            </label>
-            <label class="field">
-              <span>匹配优先级（数字越小越优先）</span>
-              <input v-model.number="priority" type="number" />
-            </label>
-          </div>
-          <label v-if="accessPolicy === 'allowlist'" class="field">
-            <span>白名单 Telegram 用户编号（逗号分隔）</span>
-            <input v-model="allowlistText" placeholder="10001, 10002" />
+          <label class="field">
+            <span>{{ editingRoute ? "绑定收发位置" : "③ 选择收发位置（已自动过滤访客私信话题）" }}</span>
+            <select v-model="selectedChatOptionId" @change="onPickChatOption">
+              <option value="">-- 请选择已登记或自动发现的业务位置 --</option>
+              <option v-for="c in businessChatOptions" :key="c.id" :value="c.id">
+                [{{ chatTypeLabel(c.chat_type) }}] {{ c.topic_title || c.title || c.chat_id }}
+              </option>
+            </select>
+            <span v-if="activeScenarioDef" class="notice">{{ activeScenarioDef.locationHint }}</span>
+            <span v-else-if="businessChatOptions.length === 0" class="notice">
+              暂无业务位置，请先前往「收发位置」创建私聊话题或登记群组/频道，或在下方高级参数中手填编号。
+            </span>
           </label>
+
+          <label
+            v-if="selectedScenario === 'group_command' || direction === 'bidirectional' || commandsText.length > 0"
+            class="field"
+          >
+            <span>触发命令（多个用逗号分隔，无需加 /）</span>
+            <input v-model="commandsText" placeholder="例如 status, help" />
+          </label>
+
+          <div class="rule-preview">
+            <strong>规则效果预览：</strong>{{ liveRulePreview }}
+          </div>
+
+          <!-- Technical fields tucked into collapsible advanced details -->
+          <details class="advanced-details" :open="selectedScenario === 'custom' || !selectedChatOptionId && Boolean(targetChatId)">
+            <summary>高级参数（去向标识、手填编号、方向权限与优先级，一般无需修改）</summary>
+            <div class="stack">
+              <div class="form-grid">
+                <label class="field">
+                  <span>去向标识（供应用调用）</span>
+                  <input
+                    v-model="routeKey"
+                    required
+                    :disabled="Boolean(editingRoute)"
+                    placeholder="例如 nexbridge.inbox"
+                  />
+                </label>
+                <label class="field">
+                  <span>匹配优先级（数字越小越优先）</span>
+                  <input v-model.number="priority" type="number" />
+                </label>
+              </div>
+
+              <div class="form-grid">
+                <label class="field">
+                  <span>目标会话编号（Chat ID）</span>
+                  <input v-model="targetChatId" placeholder="例如 -100123456" />
+                </label>
+                <label class="field">
+                  <span>目标话题编号（Topic ID，可选）</span>
+                  <input v-model="targetTopicId" placeholder="留空表示整个会话" />
+                </label>
+              </div>
+
+              <div class="form-grid">
+                <label class="field">
+                  <span>消息方向</span>
+                  <select v-model="direction">
+                    <option value="outbound">发送通知（含按钮回传）</option>
+                    <option value="inbound">接收消息给应用</option>
+                    <option value="bidirectional">双向收发</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>谁可使用</span>
+                  <select v-model="accessPolicy">
+                    <option value="admin_only">仅管理员</option>
+                    <option value="bound_group">已绑定群组成员</option>
+                    <option value="allowlist">指定白名单用户</option>
+                    <option value="public_contact">公开访客</option>
+                  </select>
+                </label>
+              </div>
+
+              <label v-if="accessPolicy === 'allowlist'" class="field">
+                <span>白名单 Telegram 用户编号（逗号分隔）</span>
+                <input v-model="allowlistText" placeholder="10001, 10002" />
+              </label>
+            </div>
+          </details>
+
           <div class="actions-row">
             <button class="button" type="submit" :disabled="busy">
-              {{ editingRoute ? "保存修改" : "确认创建" }}
+              {{ editingRoute ? "保存修改" : "确认启用" }}
             </button>
             <button class="button button-ghost" type="button" @click="showModal = false">
               取消

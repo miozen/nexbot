@@ -423,6 +423,8 @@ export function registerAdminRoutes(
       jobCounts,
       lastCron,
       recentAudits,
+      businessChatsCnt,
+      enabledRoutesCnt,
     ] = await Promise.all([
       getActiveBot(auth.db),
       readInstallationState(auth.db),
@@ -459,6 +461,20 @@ export function registerAdminRoutes(
            FROM audit_events ORDER BY created_at DESC LIMIT 10`,
         )
         .all<Record<string, unknown>>(),
+      auth.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM chat_targets ct
+           LEFT JOIN private_contacts pc
+             ON pc.bot_id = ct.bot_id
+            AND ct.topic_id IS NOT NULL
+            AND pc.admin_topic_id = ct.topic_id
+           WHERE pc.id IS NULL`,
+        )
+        .first<{ cnt: number }>(),
+      auth.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM routes WHERE is_enabled = 1`)
+        .first<{ cnt: number }>(),
     ]);
 
     return c.json(
@@ -470,6 +486,13 @@ export function registerAdminRoutes(
             automationPaused: installRes.installation?.automationPaused ?? false,
             contactEnabled: settings.contactEnabled,
             adminBound: Boolean(installRes.installation?.adminTgUserId),
+          },
+          setup: {
+            hasActiveBot: Boolean(activeBot),
+            webhookVerified: Boolean(activeBot?.webhookUrl),
+            adminBound: Boolean(installRes.installation?.adminTgUserId),
+            businessChatCount: businessChatsCnt?.cnt ?? 0,
+            enabledRouteCount: enabledRoutesCnt?.cnt ?? 0,
           },
           kpi: {
             inboundToday: inboundToday?.cnt ?? 0,

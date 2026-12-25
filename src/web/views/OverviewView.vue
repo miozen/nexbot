@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import type { BotSummary } from "@shared/api";
 import { apiRequest } from "../api/client";
 
@@ -10,6 +10,13 @@ interface OverviewData {
     automationPaused: boolean;
     contactEnabled: boolean;
     adminBound: boolean;
+  };
+  setup?: {
+    hasActiveBot: boolean;
+    webhookVerified: boolean;
+    adminBound: boolean;
+    businessChatCount: number;
+    enabledRouteCount: number;
   };
   kpi: {
     inboundToday: number;
@@ -43,6 +50,66 @@ const emit = defineEmits<{
 const loading = ref(true);
 const data = ref<OverviewData | null>(null);
 
+const setupSteps = computed(() => {
+  const s = data.value?.setup;
+  const botReady = Boolean(s?.hasActiveBot && s?.webhookVerified);
+  const adminReady = Boolean(s?.adminBound ?? data.value?.flags.adminBound);
+  const chatReady = (s?.businessChatCount ?? 0) > 0;
+  const routeReady = (s?.enabledRouteCount ?? 0) > 0;
+  return [
+    {
+      key: "bot",
+      done: botReady,
+      title: "1. 登记主用机器人并注册 Webhook",
+      desc: botReady
+        ? `已就绪（@${data.value?.activeBot?.tgUsername ?? data.value?.activeBot?.botKey}）`
+        : s?.hasActiveBot
+          ? "已登记机器人，还需点击「注册 Webhook」让 Telegram 推送消息。"
+          : "粘贴 BotFather 提供的 Token 即可完成登记。",
+      actionLabel: "前往机器人",
+      target: "bots",
+    },
+    {
+      key: "admin",
+      done: adminReady,
+      title: "2. 绑定管理员 Telegram 身份",
+      desc: adminReady
+        ? "已绑定管理员身份，可接收私信与管理话题。"
+        : "在系统设置生成绑定码，私聊机器人发送 /bind 绑定码。",
+      actionLabel: "前往绑定",
+      target: "settings",
+    },
+    {
+      key: "chat",
+      done: chatReady,
+      title: "3. 准备收发位置",
+      desc: chatReady
+        ? `已记录 ${s?.businessChatCount ?? 0} 个业务位置（私聊话题 / 群组 / 频道）。`
+        : "新建私聊业务话题，或登记要推送通知的群组与频道。",
+      actionLabel: "前往收发位置",
+      target: "chats",
+    },
+    {
+      key: "route",
+      done: routeReady,
+      title: "4. 配置第一条消息去向",
+      desc: routeReady
+        ? `已启用 ${s?.enabledRouteCount ?? 0} 条消息去向规则。`
+        : "选择 NexBridge 同步或 NexSub 通知场景，将位置与应用连起来。",
+      actionLabel: "配置消息去向",
+      target: "routes",
+    },
+  ];
+});
+
+const completedSetupCount = computed(
+  () => setupSteps.value.filter((step) => step.done).length,
+);
+
+const allSetupDone = computed(
+  () => completedSetupCount.value === setupSteps.value.length,
+);
+
 async function load(): Promise<void> {
   loading.value = true;
   try {
@@ -64,11 +131,11 @@ onMounted(() => {
     <header class="card-header">
       <div>
         <h2 class="title">概览</h2>
-        <p class="subtitle">NexBot 网关运行状态、任务健康与近期审计</p>
+        <p class="subtitle">NexBot 网关运行状态、上手配置进度与近期审计</p>
       </div>
       <div class="actions-row">
-        <button class="button button-ghost" type="button" @click="emit('navigate', 'bots')">
-          机器人切换
+        <button class="button button-ghost" type="button" @click="emit('navigate', 'routes')">
+          配置消息去向
         </button>
         <button class="button button-ghost" type="button" @click="emit('navigate', 'jobs')">
           处理异常任务
@@ -84,11 +151,48 @@ onMounted(() => {
         系统处于只读维护模式，Webhook 与外部派发已暂停。
       </div>
       <div v-if="data.flags.automationPaused" class="warn-box">
-        自动化调度已暂停，Cron 不会自动派发出站任务。
+        自动化调度已暂停，定时任务不会自动派发出站消息。
       </div>
-      <div v-if="!data.flags.adminBound" class="warn-box">
-        尚未绑定管理员 Telegram 身份，请前往「系统设置」生成一次性 /bind 绑定码。
-      </div>
+
+      <!-- UX-03: Onboarding checklist (expanded when incomplete, compact when all done) -->
+      <section v-if="!allSetupDone" class="card stack">
+        <div class="card-header">
+          <div>
+            <h3 class="section-title">上手配置清单（已完成 {{ completedSetupCount }} / {{ setupSteps.length }}）</h3>
+            <p class="notice">按顺序完成以下 4 步，即可让 NexBot 正常收发消息并对接应用。</p>
+          </div>
+          <span class="badge badge-warn">待完成</span>
+        </div>
+
+        <div class="scenario-grid">
+          <div
+            v-for="step in setupSteps"
+            :key="step.key"
+            class="card-subtle stack"
+            style="justify-content: space-between; gap: 0.5rem"
+          >
+            <div class="stack" style="gap: 0.25rem">
+              <div class="row" style="justify-content: space-between">
+                <strong style="font-size: 0.86rem">{{ step.title }}</strong>
+                <span class="badge" :class="step.done ? 'badge-ok' : 'badge-muted'">
+                  {{ step.done ? "已完成" : "待配置" }}
+                </span>
+              </div>
+              <p class="notice">{{ step.desc }}</p>
+            </div>
+            <div>
+              <button
+                class="button button-sm"
+                :class="step.done ? 'button-ghost' : ''"
+                type="button"
+                @click="emit('navigate', step.target)"
+              >
+                {{ step.actionLabel }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <section class="kpi-grid">
         <article class="kpi-card">
