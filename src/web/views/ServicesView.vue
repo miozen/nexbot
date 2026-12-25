@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import {
-  REPEATABLE_SUFFIX_PATTERN,
   type AllowedLocationKind,
   type AppPurposeTemplate,
 } from "@shared/appCatalog";
@@ -127,7 +126,6 @@ const configTab = ref<"purposes" | "basic" | "memos">("purposes");
 const appBindings = ref<AppBindingsPayload | null>(null);
 const loadingBindings = ref(false);
 const slotSelections = ref<Record<string, string>>({});
-const repeatableSuffix = ref<Record<string, string>>({});
 const repeatableChatPick = ref<Record<string, string>>({});
 const inlineTopicName = ref("");
 const creatingTopic = ref(false);
@@ -406,19 +404,29 @@ async function saveBinding(
   }
 }
 
+function bindingLocationLabel(b: AppBindingItem): string {
+  const hit = businessChats.value.find(
+    (c) =>
+      c.chat_id === b.targetChatId &&
+      (c.topic_id ?? null) === (b.targetTopicId ?? null),
+  );
+  if (hit) {
+    return hit.topic_title || hit.title || hit.chat_id;
+  }
+  return b.targetChatId ?? b.routeKey;
+}
+
 async function addRepeatableBinding(tpl: AppPurposeTemplate): Promise<void> {
-  const suffix = (repeatableSuffix.value[tpl.routeKey] ?? "").trim().toLowerCase();
-  if (!REPEATABLE_SUFFIX_PATTERN.test(suffix)) {
-    emit("notify", "err", "标识格式无效，请使用小写字母、数字、下划线或短横线。");
+  const chatOptionId = repeatableChatPick.value[tpl.routeKey] ?? "";
+  const hit = businessChats.value.find((c) => c.id === chatOptionId);
+  if (!hit) {
+    emit("notify", "warn", "请先选择要添加的群组或话题。");
     return;
   }
-  const chatId = repeatableChatPick.value[tpl.routeKey] ?? "";
-  if (!chatId) {
-    emit("notify", "warn", "请先选择对应的群组或话题。");
-    return;
-  }
-  await saveBinding(`${tpl.routeKey}${suffix}`, chatId);
-  repeatableSuffix.value[tpl.routeKey] = "";
+  const cleanChat = hit.chat_id.replace(/[^0-9a-z]/gi, "");
+  const cleanTopic = hit.topic_id ? `_t${hit.topic_id.replace(/[^0-9a-z]/gi, "")}` : "";
+  const autoSuffix = `c${cleanChat}${cleanTopic}`.slice(0, 32).toLowerCase();
+  await saveBinding(`${tpl.routeKey}${autoSuffix}`, chatOptionId);
   repeatableChatPick.value[tpl.routeKey] = "";
 }
 
@@ -921,7 +929,7 @@ onMounted(() => {
                 style="background: var(--surface); flex-wrap: wrap"
               >
                 <div class="row">
-                  <strong>{{ b.routeKey.slice(tpl.routeKey.length) }}</strong>
+                  <strong>{{ bindingLocationLabel(b) }}</strong>
                   <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
                     {{ b.callbackMissing ? "缺回调地址" : b.ready ? "已就绪" : "待绑定" }}
                   </span>
@@ -968,16 +976,11 @@ onMounted(() => {
               </div>
 
               <div class="row" style="flex-wrap: wrap">
-                <input
-                  v-model="repeatableSuffix[tpl.routeKey]"
-                  style="flex: 1 1 170px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-                  :placeholder="tpl.suffixPlaceholder || '填写英文标识'"
-                />
                 <select
                   v-model="repeatableChatPick[tpl.routeKey]"
-                  style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  style="flex: 1 1 200px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 >
-                  <option value="">-- 选择群组或话题 --</option>
+                  <option value="">-- 选择已登记的群组或话题 --</option>
                   <option
                     v-for="c in filteredChatsFor(tpl.allowedLocations)"
                     :key="c.id"
@@ -989,10 +992,10 @@ onMounted(() => {
                 <button
                   class="button button-sm"
                   type="button"
-                  :disabled="busy"
+                  :disabled="busy || !repeatableChatPick[tpl.routeKey]"
                   @click="addRepeatableBinding(tpl)"
                 >
-                  + 添加
+                  + 添加群组
                 </button>
               </div>
             </div>

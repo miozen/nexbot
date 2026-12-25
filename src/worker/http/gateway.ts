@@ -8,7 +8,10 @@ import { checkDatabaseWriteGate } from "../db/installation";
 import { getLogicalMessage } from "../db/logicalMessages";
 import { upsertInlineMediaAsset } from "../db/media";
 import { createDeliveryJob, getDeliveryJobWithTargets } from "../db/outbox";
-import { getRouteByKey } from "../db/routes";
+import {
+  findOutboundRouteForServiceByChat,
+  getRouteByKey,
+} from "../db/routes";
 import {
   authenticateServiceRequest,
   checkServiceScope,
@@ -43,6 +46,8 @@ interface GatewayMediaInput {
 
 interface GatewayDispatchBody {
   routeKey?: string;
+  targetChatId?: string | null;
+  targetTopicId?: string | null;
   logicalMessageKey?: string | null;
   mode?: "create" | "upsert" | "edit_only";
   botPolicy?: string;
@@ -62,7 +67,9 @@ interface GatewayDispatchBody {
   };
   targets?: Array<{
     targetKey: string;
-    routeKey: string;
+    routeKey?: string;
+    targetChatId?: string | null;
+    targetTopicId?: string | null;
     contentOverride?: {
       text?: string;
       parseMode?: "HTML" | "MarkdownV2" | null;
@@ -221,8 +228,15 @@ export function registerGatewayRoutes(
     const targetInputs =
       body.targets && body.targets.length > 0
         ? body.targets
-        : body.routeKey
-          ? [{ targetKey: "primary", routeKey: body.routeKey }]
+        : body.routeKey || body.targetChatId
+          ? [
+              {
+                targetKey: "primary",
+                routeKey: body.routeKey,
+                targetChatId: body.targetChatId,
+                targetTopicId: body.targetTopicId,
+              },
+            ]
           : [];
 
     if (targetInputs.length === 0) {
@@ -230,7 +244,7 @@ export function registerGatewayRoutes(
         c,
         400,
         "BAD_INPUT",
-        "必须提供 routeKey 或非空 targets。",
+        "必须提供 routeKey、targetChatId 或非空 targets。",
         requestId,
       );
     }
@@ -263,18 +277,19 @@ export function registerGatewayRoutes(
     }> = [];
 
     for (const t of targetInputs) {
-      const routeScope = checkServiceScope(service, { routeKey: t.routeKey });
-      if (!routeScope.ok) {
-        return jsonErrorResponse(
-          c,
-          403,
-          "FORBIDDEN_SCOPE",
-          routeScope.reason,
-          requestId,
-        );
+      let route = t.routeKey?.trim()
+        ? await getRouteByKey(db, t.routeKey.trim())
+        : null;
+
+      if (!route && t.targetChatId?.trim()) {
+        route = await findOutboundRouteForServiceByChat({
+          db,
+          serviceKey: service.serviceKey,
+          targetChatId: t.targetChatId.trim(),
+          targetTopicId: t.targetTopicId ?? null,
+        });
       }
 
-      const route = await getRouteByKey(db, t.routeKey);
       if (
         !route ||
         !route.isEnabled ||
@@ -285,7 +300,20 @@ export function registerGatewayRoutes(
           c,
           422,
           "ROUTE_NOT_READY",
-          `逻辑路由 ${t.routeKey} 未配置、已禁用或缺少目标会话。`,
+          t.routeKey?.trim()
+            ? `逻辑路由 ${t.routeKey} 未配置、已禁用或缺少目标会话。`
+            : `目标会话 ${t.targetChatId ?? ""} 尚未绑定到应用 ${service.serviceKey}，请先在后台「应用 → 配置」中添加该位置。`,
+          requestId,
+        );
+      }
+
+      const routeScope = checkServiceScope(service, { routeKey: route.routeKey });
+      if (!routeScope.ok) {
+        return jsonErrorResponse(
+          c,
+          403,
+          "FORBIDDEN_SCOPE",
+          routeScope.reason,
           requestId,
         );
       }

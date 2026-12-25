@@ -78,7 +78,7 @@ export const APP_CATALOG: Record<string, AppPurposeTemplate[]> = {
     {
       routeKey: "nexsub.car.",
       label: "订阅群（可添加多个）",
-      description: "向订阅群发送续费提醒等带按钮消息，成员点击「已付款」经按钮自动回传 NexSub。",
+      description: "直接选择已登记的订阅群并添加即可（无需手填标识）。NexSub 可直接按群 ID 推送续费提醒并接收「已付款」按钮回传。",
       direction: "outbound",
       directionHint: "发送通知（含按钮回传）",
       allowedLocations: ["group", "supergroup"],
@@ -86,7 +86,6 @@ export const APP_CATALOG: Record<string, AppPurposeTemplate[]> = {
       defaultCommands: [],
       required: false,
       repeatable: true,
-      suffixPlaceholder: "填写分组/车队标识（如 netflix1，与 NexSub 一致）",
       requiresCallbackEndpoint: true,
     },
   ],

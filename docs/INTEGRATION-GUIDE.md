@@ -57,7 +57,9 @@ NexBot 作为统一的 Telegram 消息网关，负责：
 ```
 
 **常用字段说明**：
-- `routeKey`：在 NexBot「应用 → 配置用途」中绑定的用途标识。
+- `routeKey` 或 `targetChatId`（二选一）：
+  - `routeKey`：在 NexBot「应用 → 配置」中绑定的用途标识（如 `nexvia.status`、`nexsub.admin.dm`）。
+  - `targetChatId`（可选配合 `targetTopicId`）：**适合多群应用（如 NexSub 订阅群）**，直接传入群的 Telegram `chat_id`（例如 `"-100123456"`），NexBot 会自动匹配该应用已绑定的对应群路由；未绑定的群会返回 `422 ROUTE_NOT_READY`，确保严格隔离不越权。
 - `mode`：
   - `"create"`：每次新发一条消息；
   - `"upsert"`：配合 `logicalMessageKey` 使用，若该逻辑消息已存在则原地编辑，否则新发；
@@ -200,7 +202,7 @@ export async function verifyNexBotSignature(params: {
   2. 回调地址：`https://<你的NexSub域名>/api/v1/nexbot`（NexBot 会推送至 `.../api/v1/nexbot/inbound`）
   3. 用途绑定：
      - `nexsub.admin.dm` → 管理员私聊或专用话题
-     - `nexsub.car.<标识>` → 对应的订阅群（可添加多个，`<标识>` 与 NexSub 侧车队/分组标识一致）
+     - `订阅群` → 直接在下拉框选择已登记的订阅群点「+ 添加群组」（无需手填车队标识）；NexSub 发群消息时直接传 `targetChatId`（即该群的 Telegram Chat ID）即可自动匹配发送，无需两边手工对暗号。
 - **幂等注意事项**：
   - 订阅群里的按钮可能被多名成员点击，且若 NexSub 临时超时，NexBot 会释放单次按钮标记并提示用户重试；
   - 因此 NexSub 侧处理 `callback_query` 时，**幂等去重键必须结合 `callback.token` + `actor.tgUserId` + 业务账单 ID**，绝不能仅按单次回调假定不会重试。
