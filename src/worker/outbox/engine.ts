@@ -16,6 +16,8 @@ export interface TargetExecutionResult {
   detail?: string;
   retryAfterSeconds?: number;
   externalRef?: Record<string, unknown>;
+  /** Optional post-commit callback invoked after delivery_targets & delivery_jobs are updated in D1. */
+  afterPersist?: () => Promise<void>;
 }
 
 export type TargetExecutor = (params: {
@@ -163,6 +165,37 @@ export async function processDeliveryOutbox(params: {
       if (!loaded) continue;
 
       const { job, targets } = loaded;
+      if (targets.length === 0) {
+        const ageMs = now.getTime() - new Date(job.created_at).getTime();
+        if (ageMs < 10_000) {
+          // Targets may still be inserting in a concurrent request; release lease and retry shortly
+          await params.db
+            .prepare(
+              `UPDATE delivery_jobs
+               SET status = 'pending', lease_until = NULL, updated_at = ?
+               WHERE id = ?`,
+            )
+            .bind(nowIso, job.id)
+            .run();
+          summary.skipped += 1;
+        } else {
+          await params.db
+            .prepare(
+              `UPDATE delivery_jobs
+               SET status = 'dead',
+                   lease_until = NULL,
+                   last_error = '任务缺少派发目标记录，无法投递',
+                   completed_at = ?,
+                   updated_at = ?
+               WHERE id = ?`,
+            )
+            .bind(nowIso, nowIso, job.id)
+            .run();
+          summary.dead += 1;
+        }
+        continue;
+      }
+
       const creds = await resolveBotCredentialsById(params.db, params.env, job.bot_id);
       if (!creds || creds.bot.status === "disabled") {
         await params.db
@@ -200,6 +233,7 @@ export async function processDeliveryOutbox(params: {
       let maxRetryAfter: number | null = null;
       const finalTargetStatuses: DeliveryTargetStatus[] = [];
       const errorMessages: string[] = [];
+      let lastAfterPersist: (() => Promise<void>) | null = null;
 
       for (const target of targets) {
         // Never re-execute targets that already succeeded or were skipped!
@@ -259,12 +293,18 @@ export async function processDeliveryOutbox(params: {
           )
           .run();
 
+        if (execRes.afterPersist) {
+          lastAfterPersist = execRes.afterPersist;
+        }
+
         finalTargetStatuses.push(resolvedTargetStatus);
       }
 
       // Aggregate job status from all target statuses
       let nextJobStatus: DeliveryJobStatus;
-      if (finalTargetStatuses.some((s) => s === "unknown")) {
+      if (finalTargetStatuses.length === 0) {
+        nextJobStatus = "dead";
+      } else if (finalTargetStatuses.some((s) => s === "unknown")) {
         nextJobStatus = "unknown";
       } else if (finalTargetStatuses.some((s) => s === "retry")) {
         nextJobStatus = "retry";
@@ -311,6 +351,14 @@ export async function processDeliveryOutbox(params: {
           job.id,
         )
         .run();
+
+      if (lastAfterPersist) {
+        try {
+          await lastAfterPersist();
+        } catch {
+          // Best-effort post-commit hook (e.g. NexBridge status message refresh) must never fail the outbox loop
+        }
+      }
 
       if (nextJobStatus === "sent") summary.sent += 1;
       else if (nextJobStatus === "partial") summary.partial += 1;

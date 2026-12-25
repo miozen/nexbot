@@ -1,13 +1,21 @@
 import type { Context } from "hono";
-import { validateMediaConstraints } from "../../domain/telegram/formatting";
+import { sha256Hex } from "../../domain/auth/crypto";
+import {
+  TELEGRAM_DOCUMENT_MAX_BYTES,
+  validateMediaConstraints,
+} from "../../domain/telegram/formatting";
 import type { DeliveryJobKind, DeliveryTargetType } from "../../shared/api";
 import { getActiveBot, resolveBotCredentialsById } from "../db/bots";
 import { issueCallbackToken } from "../db/callbacks";
 import { getInboundMediaRef } from "../db/contacts";
-import { checkDatabaseWriteGate } from "../db/installation";
+import { checkDatabaseWriteGate, readSystemSettings } from "../db/installation";
 import { getLogicalMessage } from "../db/logicalMessages";
 import { upsertInlineMediaAsset } from "../db/media";
-import { createDeliveryJob, getDeliveryJobWithTargets } from "../db/outbox";
+import {
+  createDeliveryJob,
+  findExistingDeliveryJob,
+  getDeliveryJobWithTargets,
+} from "../db/outbox";
 import {
   findOutboundRouteForServiceByChat,
   getRouteByKey,
@@ -264,16 +272,28 @@ export function registerGatewayRoutes(
     const photoMediaKeys = mediaList
       .filter((m) => m.type === "photo" && m.mediaKey)
       .map((m) => m.mediaKey);
+    if (photoMediaKeys.length > 1) {
+      return jsonErrorResponse(
+        c,
+        400,
+        "BAD_INPUT",
+        "单次派发最多支持 1 张托管图片（photo mediaKey）。",
+        requestId,
+      );
+    }
     const documentMediaKey =
       mediaList.find((m) => m.type === "document" && m.mediaKey)?.mediaKey ?? null;
     const voiceMediaKey =
       mediaList.find((m) => m.type === "voice" && m.mediaKey)?.mediaKey ?? null;
 
-    // Validate scope and route readiness for every target
-    const resolvedTargets: Record<string, DispatchTargetPayload> = {};
-    const jobTargetSpecs: Array<{
+    // Validate scope and route readiness for every target BEFORE issuing any callback tokens
+    const validatedTargets: Array<{
       targetKey: string;
-      targetType: DeliveryTargetType;
+      routeKey: string;
+      chatId: string;
+      topicId: string | null;
+      text: string;
+      parseMode: "HTML" | "MarkdownV2" | null;
     }> = [];
 
     for (const t of targetInputs) {
@@ -318,6 +338,81 @@ export function registerGatewayRoutes(
         );
       }
 
+      validatedTargets.push({
+        targetKey: t.targetKey,
+        routeKey: route.routeKey,
+        chatId: route.targetChatId,
+        topicId: route.targetTopicId,
+        text: t.contentOverride?.text ?? text,
+        parseMode:
+          t.contentOverride?.parseMode !== undefined
+            ? t.contentOverride.parseMode
+            : (body.content?.parseMode ?? "HTML"),
+      });
+    }
+
+    const jobKind: DeliveryJobKind =
+      targetInputs.length > 1
+        ? "multi_target"
+        : mode === "upsert"
+          ? "upsert"
+          : mode === "edit_only"
+            ? "edit"
+            : "send";
+
+    // Compute deterministic request hash BEFORE issuing random callback tokens
+    // so idempotent retries with buttons succeed cleanly without leaking orphan tokens
+    const canonicalHashInput = JSON.stringify({
+      botId: activeBot.id,
+      jobKind,
+      mode,
+      logicalMessageKey: body.logicalMessageKey ?? null,
+      targets: validatedTargets,
+      disableWebPagePreview: body.content?.disableWebPagePreview ?? true,
+      photoMediaKeys,
+      documentMediaKey,
+      voiceMediaKey,
+      buttons: body.buttons ?? null,
+      options: body.options ?? null,
+    });
+
+    const existingJob = await findExistingDeliveryJob(
+      db,
+      service.serviceKey,
+      idempotencyKey,
+    );
+    if (existingJob) {
+      const expectedHash = await sha256Hex(canonicalHashInput);
+      if (existingJob.request_hash !== expectedHash) {
+        return jsonErrorResponse(
+          c,
+          409,
+          "IDEMPOTENCY_CONFLICT",
+          "相同 Idempotency-Key 被用于不同的请求载荷。",
+          requestId,
+        );
+      }
+      return c.json(
+        successEnvelope(
+          {
+            jobId: existingJob.id,
+            status: existingJob.status,
+            logicalMessageKey: body.logicalMessageKey ?? null,
+            replayed: true,
+          },
+          requestId,
+        ),
+        202,
+      );
+    }
+
+    const resolvedTargets: Record<string, DispatchTargetPayload> = {};
+    const jobTargetSpecs: Array<{
+      targetKey: string;
+      targetType: DeliveryTargetType;
+    }> = [];
+
+    for (const vt of validatedTargets) {
       // Issue opaque callback tokens for buttons on this target
       const issuedTokens: string[] = [];
       let replyMarkup;
@@ -333,8 +428,8 @@ export function registerGatewayRoutes(
               botId: activeBot.id,
               action: btn.action.trim(),
               payload: btn.payload ?? {},
-              boundChatId: route.targetChatId,
-              boundTopicId: route.targetTopicId,
+              boundChatId: vt.chatId,
+              boundTopicId: vt.topicId,
               boundActorTgUserId: btn.boundActorTgUserId ?? null,
               singleUse: Boolean(btn.singleUse),
               runtimeEpoch: gate.installation.runtimeEpoch,
@@ -348,16 +443,13 @@ export function registerGatewayRoutes(
         replyMarkup = buildInlineKeyboardMarkup(kbRows);
       }
 
-      resolvedTargets[t.targetKey] = {
-        targetKey: t.targetKey,
-        routeKey: route.routeKey,
-        chatId: route.targetChatId,
-        topicId: route.targetTopicId,
-        text: t.contentOverride?.text ?? text,
-        parseMode:
-          t.contentOverride?.parseMode !== undefined
-            ? t.contentOverride.parseMode
-            : (body.content?.parseMode ?? "HTML"),
+      resolvedTargets[vt.targetKey] = {
+        targetKey: vt.targetKey,
+        routeKey: vt.routeKey,
+        chatId: vt.chatId,
+        topicId: vt.topicId,
+        text: vt.text,
+        parseMode: vt.parseMode,
         disableWebPagePreview: body.content?.disableWebPagePreview ?? true,
         photoMediaKeys,
         documentMediaKey,
@@ -371,19 +463,10 @@ export function registerGatewayRoutes(
       };
 
       jobTargetSpecs.push({
-        targetKey: t.targetKey,
+        targetKey: vt.targetKey,
         targetType: "telegram_chat",
       });
     }
-
-    const jobKind: DeliveryJobKind =
-      targetInputs.length > 1
-        ? "multi_target"
-        : mode === "upsert"
-          ? "upsert"
-          : mode === "edit_only"
-            ? "edit"
-            : "send";
 
     const jobPayload: DispatchJobPayload = {
       mode,
@@ -399,6 +482,7 @@ export function registerGatewayRoutes(
       jobKind,
       logicalMessageKey: body.logicalMessageKey ?? null,
       payload: jobPayload as unknown as Record<string, unknown>,
+      requestHashInput: canonicalHashInput,
       targets: jobTargetSpecs,
     });
 
@@ -744,8 +828,38 @@ export function registerGatewayRoutes(
     const rawRetention = c.req.header("X-NexBot-Retention")?.trim().toLowerCase();
     const retention = rawRetention === "reusable" ? "reusable" : "ephemeral";
 
+    // Guard against OOM & D1 1 MB row limit before buffering request body
+    const D1_INLINE_MAX_BYTES = 700 * 1024;
+    const effectiveMaxBytes = c.env.MEDIA_BUCKET
+      ? TELEGRAM_DOCUMENT_MAX_BYTES
+      : D1_INLINE_MAX_BYTES;
+    const rawContentLength = c.req.header("Content-Length");
+    if (rawContentLength) {
+      const declaredLen = Number.parseInt(rawContentLength, 10);
+      if (Number.isFinite(declaredLen) && declaredLen > effectiveMaxBytes) {
+        return jsonErrorResponse(
+          c,
+          413,
+          "BAD_INPUT",
+          c.env.MEDIA_BUCKET
+            ? "媒体文件超过网关 15 MB 上限。"
+            : "当前未绑定 R2 存储桶，D1 内联媒体单文件不能超过 700 KB。",
+          requestId,
+        );
+      }
+    }
+
     const buf = await c.req.arrayBuffer();
     const bytes = new Uint8Array(buf);
+    if (!c.env.MEDIA_BUCKET && bytes.byteLength > D1_INLINE_MAX_BYTES) {
+      return jsonErrorResponse(
+        c,
+        413,
+        "BAD_INPUT",
+        "当前未绑定 R2 存储桶，D1 内联媒体单文件不能超过 700 KB。",
+        requestId,
+      );
+    }
     const mediaKind = contentType.startsWith("image/")
       ? "photo"
       : contentType.startsWith("audio/")
@@ -760,6 +874,7 @@ export function registerGatewayRoutes(
       return jsonErrorResponse(c, 400, "BAD_INPUT", check.reason, requestId);
     }
 
+    const settings = await readSystemSettings(auth.db);
     const saved = await upsertInlineMediaAsset({
       db: auth.db,
       serviceKey: auth.service.serviceKey,
@@ -768,6 +883,7 @@ export function registerGatewayRoutes(
       contentType,
       filename,
       retention,
+      ttlHours: settings.ephemeralMediaRetentionHours,
       r2Bucket: c.env.MEDIA_BUCKET,
     });
 

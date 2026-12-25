@@ -236,9 +236,14 @@ export function checkServiceScope(
   }
 
   if (requirement.routeKey) {
-    const allowed =
-      service.allowedRouteKeys.includes("*") ||
-      service.allowedRouteKeys.includes(requirement.routeKey);
+    const targetRouteKey = requirement.routeKey;
+    const allowed = service.allowedRouteKeys.some((pattern) => {
+      if (pattern === "*" || pattern === targetRouteKey) return true;
+      if (pattern.endsWith("*")) {
+        return targetRouteKey.startsWith(pattern.slice(0, -1));
+      }
+      return false;
+    });
     if (!allowed) {
       return {
         ok: false,

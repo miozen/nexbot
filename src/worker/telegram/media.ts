@@ -275,6 +275,14 @@ export async function dispatchRichTelegramMessage(params: {
   }
 
   // Case 3: Single or Multi-photo album via fileIds (e.g. channel sync / media group)
+  if (fileIds.length === 0) {
+    return {
+      ok: false,
+      outcome: "permanent",
+      description: "单次派发仅支持 1 张托管图片（mediaKey），多图相册请使用 photoFileIds。",
+    };
+  }
+
   if (!shouldDegradeCaptionToSplit(text)) {
     if (fileIds.length === 1) {
       const res = await params.client.sendPhotoByFileId({

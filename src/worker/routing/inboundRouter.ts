@@ -454,7 +454,11 @@ export function createDefaultInboundRouter(params: {
           timeoutMs: syncTimeoutMs,
         });
 
-        if (pushRes.ok && pushRes.response?.reply?.text) {
+        if (!pushRes.ok) {
+          throw new Error(pushRes.error);
+        }
+
+        if (pushRes.response?.reply?.text) {
           await client.sendMessage({
             chatId: event.chat.chatId,
             topicId: event.chat.topicId,
@@ -533,7 +537,11 @@ export function createDefaultInboundRouter(params: {
           timeoutMs: syncTimeoutMs,
         });
 
-        if (pushRes.ok && pushRes.response?.reply?.text && event.chat) {
+        if (!pushRes.ok) {
+          throw new Error(pushRes.error);
+        }
+
+        if (pushRes.response?.reply?.text && event.chat) {
           await client.sendMessage({
             chatId: event.chat.chatId,
             topicId: event.chat.topicId,

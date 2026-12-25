@@ -1,4 +1,5 @@
 import { sanitizeSensitiveMessage } from "../../domain/auth/crypto";
+import { cleanupExpiredAdminSessions } from "../admin/auth";
 import { cleanupExpiredCallbackTokens } from "../db/callbacks";
 import { cleanupExpiredContactAndRoutingArtifacts } from "../db/contacts";
 import {
@@ -226,6 +227,12 @@ export async function runScheduledMaintenanceCycle(params: {
         cleanupExpiredNexBridgeSessions({
           db,
           graceDays: 7,
+          now,
+        }),
+        cleanupExpiredAdminSessions({
+          db,
+          graceDays: 7,
+          limit: 100,
           now,
         }),
       ]);

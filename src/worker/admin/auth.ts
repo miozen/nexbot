@@ -298,6 +298,31 @@ export async function revokeAllAdminSessions(
     .run();
 }
 
+export async function cleanupExpiredAdminSessions(params: {
+  db: D1Database;
+  graceDays?: number;
+  limit?: number;
+  now?: Date;
+}): Promise<number> {
+  const now = params.now ?? new Date();
+  const cutoff = new Date(
+    now.getTime() - (params.graceDays ?? 7) * 24 * 3600 * 1000,
+  ).toISOString();
+  const res = await params.db
+    .prepare(
+      `DELETE FROM admin_sessions
+       WHERE id IN (
+         SELECT id FROM admin_sessions
+         WHERE expires_at < ?
+            OR (revoked_at IS NOT NULL AND revoked_at < ?)
+         LIMIT ?
+       )`,
+    )
+    .bind(cutoff, cutoff, params.limit ?? 100)
+    .run();
+  return res.meta.changes ?? 0;
+}
+
 export async function setOwnerPasswordInDb(params: {
   db: D1Database;
   password: string;

@@ -21,6 +21,7 @@ import {
   updateBotIdentityMetadata,
 } from "../db/bots";
 import {
+  checkAndIncrementRateLimit,
   createAdminBindCode,
   setPrivateContactBlocked,
 } from "../db/contacts";
@@ -84,6 +85,57 @@ function isHttpsRequest(req: Request): boolean {
     return new URL(req.url).protocol === "https:";
   } catch {
     return false;
+  }
+}
+
+function resolveClientRateLimitKey(req: Request, scope: string): string {
+  const cfIp = req.headers.get("CF-Connecting-IP")?.trim();
+  const xff = req.headers.get("X-Forwarded-For")?.split(",")[0]?.trim();
+  const ip = cfIp || xff || "unknown";
+  return `auth:${scope}:${ip}`;
+}
+
+/**
+ * Compute the UTC ISO timestamp corresponding to 00:00:00 of "today" in the given IANA timezone.
+ * Safely falls back to UTC midnight if the timezone string is invalid.
+ */
+function computeStartOfDayIsoInTimezone(
+  timezone: string,
+  now: Date = new Date(),
+): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(now);
+    const get = (type: string) =>
+      Number.parseInt(parts.find((p) => p.type === type)?.value ?? "0", 10);
+    const localAsUtcMs = Date.UTC(
+      get("year"),
+      get("month") - 1,
+      get("day"),
+      get("hour"),
+      get("minute"),
+      get("second"),
+    );
+    const offsetMs = localAsUtcMs - Math.floor(now.getTime() / 1000) * 1000;
+    const localMidnightAsUtcMs = Date.UTC(
+      get("year"),
+      get("month") - 1,
+      get("day"),
+      0,
+      0,
+      0,
+    );
+    return new Date(localMidnightAsUtcMs - offsetMs).toISOString();
+  } catch {
+    return `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
   }
 }
 
@@ -248,6 +300,36 @@ export function registerAdminRoutes(
     if (!db) {
       return jsonErrorResponse(c, 503, "MAINTENANCE_MODE", "数据库未绑定。", requestId);
     }
+
+    const rateKey = resolveClientRateLimitKey(c.req.raw, "login");
+    const [minRate, hourRate] = await Promise.all([
+      checkAndIncrementRateLimit({
+        db,
+        bucketKey: `${rateKey}:min`,
+        limit: 10,
+        windowSeconds: 60,
+      }),
+      checkAndIncrementRateLimit({
+        db,
+        bucketKey: `${rateKey}:hour`,
+        limit: 50,
+        windowSeconds: 3600,
+      }),
+    ]);
+    if (!minRate.allowed || !hourRate.allowed) {
+      const waitSec = !minRate.allowed
+        ? minRate.retryAfterSeconds
+        : hourRate.retryAfterSeconds;
+      return jsonErrorResponse(
+        c,
+        429,
+        "RATE_LIMITED",
+        `登录尝试过于频繁，请约 ${waitSec} 秒后再试。`,
+        requestId,
+        true,
+      );
+    }
+
     const pwdRec = await readOwnerPasswordRecord(db);
     if (!isOwnerInitialized(pwdRec) || !pwdRec) {
       return jsonErrorResponse(c, 409, "CONFLICT", "系统尚未初始化管理员密码。", requestId);
@@ -298,6 +380,35 @@ export function registerAdminRoutes(
       return jsonErrorResponse(c, 503, "MAINTENANCE_MODE", "数据库未绑定。", requestId);
     }
 
+    const rateKey = resolveClientRateLimitKey(c.req.raw, "recover");
+    const [minRate, hourRate] = await Promise.all([
+      checkAndIncrementRateLimit({
+        db,
+        bucketKey: `${rateKey}:min`,
+        limit: 5,
+        windowSeconds: 60,
+      }),
+      checkAndIncrementRateLimit({
+        db,
+        bucketKey: `${rateKey}:hour`,
+        limit: 20,
+        windowSeconds: 3600,
+      }),
+    ]);
+    if (!minRate.allowed || !hourRate.allowed) {
+      const waitSec = !minRate.allowed
+        ? minRate.retryAfterSeconds
+        : hourRate.retryAfterSeconds;
+      return jsonErrorResponse(
+        c,
+        429,
+        "RATE_LIMITED",
+        `恢复请求过于频繁，请约 ${waitSec} 秒后再试。`,
+        requestId,
+        true,
+      );
+    }
+
     const expectedRecovery = c.env.ADMIN_RECOVERY_SECRET?.trim() ?? "";
     if (expectedRecovery.length < 16) {
       return jsonErrorResponse(
@@ -310,8 +421,17 @@ export function registerAdminRoutes(
     }
 
     const expiresAt = c.env.ADMIN_RECOVERY_EXPIRES_AT?.trim();
-    if (expiresAt && new Date(expiresAt).getTime() <= Date.now()) {
-      return jsonErrorResponse(c, 401, "UNAUTHORIZED", "恢复凭据已过期。", requestId);
+    if (expiresAt) {
+      const expiresMs = new Date(expiresAt).getTime();
+      if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+        return jsonErrorResponse(
+          c,
+          401,
+          "UNAUTHORIZED",
+          "恢复凭据已过期或过期时间配置无效。",
+          requestId,
+        );
+      }
     }
 
     let body: { recoverySecret?: string; newPassword?: string };
@@ -429,11 +549,11 @@ export function registerAdminRoutes(
     const auth = await requireAdminAuth(c);
     if (!auth.ok) return auth.response;
 
-    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const settings = await readSystemSettings(auth.db);
+    const todayStartIso = computeStartOfDayIsoInTimezone(settings.timezone);
     const [
       activeBot,
       installRes,
-      settings,
       inboundToday,
       jobCounts,
       lastCron,
@@ -443,10 +563,9 @@ export function registerAdminRoutes(
     ] = await Promise.all([
       getActiveBot(auth.db),
       readInstallationState(auth.db),
-      readSystemSettings(auth.db),
       auth.db
         .prepare(`SELECT COUNT(*) AS cnt FROM inbound_events WHERE created_at >= ?`)
-        .bind(`${todayPrefix}T00:00:00.000Z`)
+        .bind(todayStartIso)
         .first<{ cnt: number }>(),
       auth.db
         .prepare(
@@ -457,7 +576,7 @@ export function registerAdminRoutes(
              SUM(CASE WHEN status IN ('pending', 'retry', 'leased') THEN 1 ELSE 0 END) AS in_flight_cnt
            FROM delivery_jobs`,
         )
-        .bind(`${todayPrefix}T00:00:00.000Z`)
+        .bind(todayStartIso)
         .first<{
           today_total: number | null;
           unknown_cnt: number | null;
@@ -735,11 +854,17 @@ export function registerAdminRoutes(
       return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的 JSON 请求体。", requestId);
     }
 
-    if (
-      body.status !== "standby" &&
-      body.status !== "disabled" &&
-      body.status !== "active"
-    ) {
+    if (body.status === "active") {
+      return jsonErrorResponse(
+        c,
+        400,
+        "BAD_INPUT",
+        "激活主用机器人请使用「切换为主用」预检流程，不允许直接变更状态为 active。",
+        requestId,
+      );
+    }
+
+    if (body.status !== "standby" && body.status !== "disabled") {
       return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的机器人状态。", requestId);
     }
 
