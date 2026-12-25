@@ -759,7 +759,7 @@ onMounted(() => {
           <!-- Fixed Catalog Purposes -->
           <div v-if="fixedTemplates.length > 0" class="stack">
             <article v-for="tpl in fixedTemplates" :key="tpl.routeKey" class="list-item" style="flex-wrap: wrap">
-              <div class="stack" style="gap: 0.25rem; flex: 1; min-width: 240px">
+              <div class="stack" style="gap: 0.25rem; flex: 1 1 200px; min-width: 0">
                 <div class="row">
                   <strong>{{ tpl.label }}</strong>
                   <span class="badge badge-muted">{{ tpl.directionHint }}</span>
@@ -777,7 +777,7 @@ onMounted(() => {
               <div class="row" style="flex-wrap: wrap">
                 <select
                   v-model="slotSelections[tpl.routeKey]"
-                  style="min-width: 220px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 >
                   <option value="">-- 选择收发位置 --</option>
                   <option
@@ -847,7 +847,7 @@ onMounted(() => {
               <div class="row" style="flex-wrap: wrap">
                 <select
                   v-model="slotSelections[b.routeKey]"
-                  style="min-width: 210px; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 >
                   <option value="">-- 选择群组 --</option>
                   <option
@@ -888,12 +888,12 @@ onMounted(() => {
             <div class="row" style="flex-wrap: wrap">
               <input
                 v-model="repeatableSuffix[tpl.routeKey]"
-                style="width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                style="flex: 1 1 170px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 :placeholder="tpl.suffixPlaceholder || '填写英文标识'"
               />
               <select
                 v-model="repeatableChatPick[tpl.routeKey]"
-                style="min-width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
               >
                 <option value="">-- 选择群组或话题 --</option>
                 <option
@@ -933,7 +933,7 @@ onMounted(() => {
               <div class="row" style="flex-wrap: wrap">
                 <select
                   v-model="slotSelections[b.routeKey]"
-                  style="min-width: 210px; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 >
                   <option value="">-- 选择收发位置 --</option>
                   <option v-for="c in businessChats" :key="c.id" :value="c.id">
@@ -970,7 +970,7 @@ onMounted(() => {
             <div v-if="appBindings.templates.length === 0" class="row" style="flex-wrap: wrap">
               <input
                 v-model="customRouteKey"
-                style="width: 190px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                style="flex: 1 1 160px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 placeholder="用途标识（如 app.notify）"
               />
               <select
@@ -983,7 +983,7 @@ onMounted(() => {
               </select>
               <select
                 v-model="customChatPick"
-                style="min-width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
               >
                 <option value="">-- 选择收发位置 --</option>
                 <option v-for="c in businessChats" :key="c.id" :value="c.id">

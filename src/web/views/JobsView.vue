@@ -252,7 +252,8 @@ onMounted(() => {
                 </div>
               </td>
               <td>
-                <div class="actions-row">
+                <span v-if="j.status === 'sent' || j.status === 'cancelled'" class="notice">-</span>
+                <div v-else class="actions-row">
                   <button
                     v-if="j.status === 'unknown' || j.status === 'partial'"
                     class="button button-sm"
@@ -272,7 +273,6 @@ onMounted(() => {
                     人工重试
                   </button>
                   <button
-                    v-if="j.status !== 'sent' && j.status !== 'cancelled'"
                     class="button button-danger button-sm"
                     type="button"
                     :disabled="busy"
