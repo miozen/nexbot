@@ -39,7 +39,7 @@ async function load(): Promise<void> {
     perHour.value = res.settings.contactRateLimitPerHour;
     contacts.value = res.contacts;
   } catch (err) {
-    emit("notify", "err", err instanceof Error ? err.message : "加载私人联络失败");
+    emit("notify", "err", err instanceof Error ? err.message : "加载访客私信失败");
   }
 }
 
@@ -54,7 +54,7 @@ async function saveSettings(): Promise<void> {
         contactRateLimitPerHour: Number(perHour.value) || 30,
       },
     });
-    emit("notify", "ok", "已保存私人联络开关与限流配置。");
+    emit("notify", "ok", "已保存访客私信开关与限流配置。");
     await load();
   } catch (err) {
     emit("notify", "err", err instanceof Error ? err.message : "保存失败");
@@ -91,8 +91,8 @@ onMounted(() => {
   <div class="stack">
     <header class="card-header">
       <div>
-        <h2 class="title">私人联络</h2>
-        <p class="subtitle">访客独立话题映射、全局开关、基础限流与黑名单（不长期存储聊天正文）</p>
+        <h2 class="title">访客私信</h2>
+        <p class="subtitle">管理访客与管理员之间的双向私信中转、限流与黑名单（不长期存储聊天正文）</p>
       </div>
       <button class="button button-ghost" type="button" @click="load">刷新</button>
     </header>
@@ -102,7 +102,7 @@ onMounted(() => {
       <form class="form-grid" @submit.prevent="saveSettings">
         <label class="checkbox-row">
           <input v-model="contactEnabled" type="checkbox" />
-          <span>允许非管理员访客通过机器人联络管理员</span>
+          <span>允许非管理员访客通过机器人私信联系管理员</span>
         </label>
         <label class="field">
           <span>单访客每分钟上限</span>
@@ -119,15 +119,15 @@ onMounted(() => {
     </section>
 
     <section class="card stack">
-      <h3 class="section-title">访客会话映射（{{ contacts.length }}）</h3>
-      <p v-if="contacts.length === 0" class="notice">暂无访客联络记录。</p>
+      <h3 class="section-title">访客会话列表（{{ contacts.length }}）</h3>
+      <p v-if="contacts.length === 0" class="notice">暂无访客私信记录。</p>
       <div v-else class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
               <th>访客</th>
-              <th>Telegram ID</th>
-              <th>管理员话题 ID</th>
+              <th>Telegram 编号</th>
+              <th>对应回复位置</th>
               <th>最后活跃 (UTC)</th>
               <th>状态</th>
               <th>操作</th>
@@ -140,7 +140,7 @@ onMounted(() => {
                 <span v-if="c.visitor_username" class="notice"> (@{{ c.visitor_username }})</span>
               </td>
               <td><code>{{ c.visitor_tg_user_id }}</code></td>
-              <td><code>{{ c.admin_topic_id ?? "普通私聊" }}</code></td>
+              <td><code>{{ c.admin_topic_id ? `私聊话题 #${c.admin_topic_id}` : "普通私聊（引用回复即可回传）" }}</code></td>
               <td>{{ c.last_active_at.slice(0, 19).replace("T", " ") }}</td>
               <td>
                 <span class="badge" :class="c.is_blocked ? 'badge-err' : 'badge-ok'">

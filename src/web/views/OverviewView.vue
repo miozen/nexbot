@@ -116,7 +116,7 @@ onMounted(() => {
         </article>
 
         <article class="kpi-card">
-          <div class="kpi-label">unknown / 死信告警</div>
+          <div class="kpi-label">待人工核对 / 发送失败</div>
           <div class="kpi-value">
             {{ data.kpi.unknownJobs }} / {{ data.kpi.deadJobs }}
           </div>
@@ -139,9 +139,9 @@ onMounted(() => {
         </article>
 
         <article class="kpi-card">
-          <div class="kpi-label">最近 Cron 心跳</div>
+          <div class="kpi-label">最近定时调度</div>
           <div class="kpi-value">
-            {{ data.lastCron ? data.lastCron.status : "暂无记录" }}
+            {{ data.lastCron ? (data.lastCron.status === "succeeded" ? "正常" : data.lastCron.status) : "暂无记录" }}
           </div>
           <div class="kpi-sub">
             {{
@@ -157,7 +157,7 @@ onMounted(() => {
         <div class="card-header">
           <h3 class="section-title">近期审计记录</h3>
           <span class="badge" :class="data.flags.contactEnabled ? 'badge-ok' : 'badge-muted'">
-            私人联络：{{ data.flags.contactEnabled ? "已开放" : "已关闭" }}
+            访客私信：{{ data.flags.contactEnabled ? "已开放" : "已关闭" }}
           </span>
         </div>
 

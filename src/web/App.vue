@@ -37,15 +37,15 @@ const MENU_GROUPS: Array<{
     label: "通信",
     items: [
       { key: "bots", label: "机器人", icon: "bots" },
-      { key: "chats", label: "会话与话题", icon: "chats" },
+      { key: "chats", label: "收发位置", icon: "chats" },
     ],
   },
   {
-    label: "路由",
+    label: "业务",
     items: [
-      { key: "services", label: "服务接入", icon: "services" },
-      { key: "routes", label: "消息路由", icon: "routes" },
-      { key: "contacts", label: "私人联络", icon: "contacts" },
+      { key: "services", label: "应用", icon: "services" },
+      { key: "routes", label: "消息去向", icon: "routes" },
+      { key: "contacts", label: "访客私信", icon: "contacts" },
     ],
   },
   {

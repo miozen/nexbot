@@ -209,6 +209,22 @@ export function normalizeTelegramUpdate(params: {
       "message_thread_id" in msg && msg.message_thread_id
         ? String(msg.message_thread_id)
         : null;
+    const forumTopicCreatedName =
+      "forum_topic_created" in msg &&
+      msg.forum_topic_created &&
+      typeof msg.forum_topic_created.name === "string"
+        ? msg.forum_topic_created.name.trim()
+        : null;
+    const forumTopicEditedName =
+      "forum_topic_edited" in msg &&
+      msg.forum_topic_edited &&
+      typeof msg.forum_topic_edited.name === "string"
+        ? msg.forum_topic_edited.name.trim()
+        : null;
+    const hasForumTopicEvent =
+      ("forum_topic_created" in msg && Boolean(msg.forum_topic_created)) ||
+      ("forum_topic_edited" in msg && Boolean(msg.forum_topic_edited));
+    const topicTitle = forumTopicCreatedName || forumTopicEditedName || null;
     const replyToMessageId =
       "reply_to_message" in msg &&
       msg.reply_to_message &&
@@ -219,6 +235,8 @@ export function normalizeTelegramUpdate(params: {
     let eventType: InboundEventType = "message";
     if (migrateToChatId || migrateFromChatId) {
       eventType = "group_migration";
+    } else if (hasForumTopicEvent && !rawText && !mediaGroupId) {
+      eventType = "forum_topic_event";
     } else if (mediaGroupId) {
       eventType = "media_group";
     } else if (isCommand) {
@@ -236,6 +254,7 @@ export function normalizeTelegramUpdate(params: {
         chatType: msg.chat.type,
         title: "title" in msg.chat ? (msg.chat.title ?? null) : null,
         topicId,
+        topicTitle,
       },
       actor: msg.from
         ? {

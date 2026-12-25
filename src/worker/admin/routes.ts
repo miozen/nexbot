@@ -746,15 +746,22 @@ export function registerAdminRoutes(
     if (!auth.ok) return auth.response;
 
     const chatType = c.req.query("chatType")?.trim();
+    const baseQuery = `SELECT
+         ct.*,
+         CASE WHEN pc.id IS NOT NULL THEN 'visitor_contact' ELSE 'business' END AS source,
+         pc.visitor_display_name AS visitor_display_name
+       FROM chat_targets ct
+       LEFT JOIN private_contacts pc
+         ON pc.bot_id = ct.bot_id
+        AND ct.topic_id IS NOT NULL
+        AND pc.admin_topic_id = ct.topic_id`;
     const rows = chatType
       ? await auth.db
-          .prepare(
-            `SELECT * FROM chat_targets WHERE chat_type = ? ORDER BY last_seen_at DESC LIMIT 200`,
-          )
+          .prepare(`${baseQuery} WHERE ct.chat_type = ? ORDER BY ct.last_seen_at DESC LIMIT 200`)
           .bind(chatType)
           .all<Record<string, unknown>>()
       : await auth.db
-          .prepare(`SELECT * FROM chat_targets ORDER BY last_seen_at DESC LIMIT 200`)
+          .prepare(`${baseQuery} ORDER BY ct.last_seen_at DESC LIMIT 200`)
           .all<Record<string, unknown>>();
 
     return c.json(successEnvelope({ chats: rows.results }, requestId), 200);
@@ -861,6 +868,61 @@ export function registerAdminRoutes(
       topicTitle: created.result.name,
     });
     return c.json(successEnvelope({ chat: saved }, requestId), 201);
+  });
+
+  app.patch("/api/v1/chats/:id", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c, { requireWritable: true });
+    if (!auth.ok) return auth.response;
+
+    const chatIdParam = c.req.param("id");
+    const existing = await auth.db
+      .prepare(`SELECT id, title, topic_title FROM chat_targets WHERE id = ? LIMIT 1`)
+      .bind(chatIdParam)
+      .first<{ id: string; title: string; topic_title: string }>();
+
+    if (!existing) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "收发位置不存在。", requestId);
+    }
+
+    let body: { title?: string; topicTitle?: string };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的 JSON 请求体。", requestId);
+    }
+
+    const nextTitle =
+      body.title !== undefined ? body.title.trim().slice(0, 128) : existing.title;
+    const nextTopicTitle =
+      body.topicTitle !== undefined
+        ? body.topicTitle.trim().slice(0, 128)
+        : existing.topic_title;
+    const nowIso = new Date().toISOString();
+
+    await auth.db.batch([
+      auth.db
+        .prepare(
+          `UPDATE chat_targets
+           SET title = ?, topic_title = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(nextTitle, nextTopicTitle, nowIso, chatIdParam),
+      prepareAuditStatement(auth.db, {
+        actor: "owner",
+        action: "chat.update",
+        entityType: "chat_target",
+        entityId: chatIdParam,
+        summary: `更新收发位置名称：${nextTopicTitle || nextTitle || chatIdParam}`,
+        requestId,
+        createdAt: nowIso,
+      }),
+    ]);
+
+    return c.json(
+      successEnvelope({ updated: true, title: nextTitle, topicTitle: nextTopicTitle }, requestId),
+      200,
+    );
   });
 
   app.delete("/api/v1/chats/:id", async (c) => {
@@ -1242,6 +1304,7 @@ export function registerAdminRoutes(
     if (!auth.ok) return auth.response;
 
     let body: {
+      direction?: RouteDirection;
       targetChatId?: string | null;
       targetTopicId?: string | null;
       commandPatterns?: string[];
@@ -1262,9 +1325,15 @@ export function registerAdminRoutes(
       .bind(id)
       .first<Record<string, unknown>>();
     if (!existing) {
-      return jsonErrorResponse(c, 404, "NOT_FOUND", "路由不存在。", requestId);
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "消息去向不存在。", requestId);
     }
 
+    const nextDirection: RouteDirection =
+      body.direction === "inbound" ||
+      body.direction === "outbound" ||
+      body.direction === "bidirectional"
+        ? body.direction
+        : (existing.direction as RouteDirection);
     const nextTargetChatId =
       body.targetChatId !== undefined
         ? (body.targetChatId?.trim() || null)
@@ -1282,7 +1351,7 @@ export function registerAdminRoutes(
     const validation = await validateRouteConfiguration({
       db: auth.db,
       serviceKey: String(existing.service_key),
-      direction: existing.direction as RouteDirection,
+      direction: nextDirection,
       targetChatId: nextTargetChatId,
       commandPatterns: nextCommands,
     });
@@ -1294,7 +1363,8 @@ export function registerAdminRoutes(
     await auth.db
       .prepare(
         `UPDATE routes
-         SET target_chat_id = ?,
+         SET direction = ?,
+             target_chat_id = ?,
              target_topic_id = ?,
              command_patterns_json = ?,
              access_policy = ?,
@@ -1305,6 +1375,7 @@ export function registerAdminRoutes(
          WHERE id = ?`,
       )
       .bind(
+        nextDirection,
         nextTargetChatId,
         nextTargetTopicId,
         JSON.stringify(nextCommands),

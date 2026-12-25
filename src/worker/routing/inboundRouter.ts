@@ -83,12 +83,13 @@ export function createDefaultInboundRouter(params: {
       event.actor?.tgUserId === installation.adminTgUserId;
 
     // ------------------------------------------------------------------
-    // Level 1: System lifecycle events (my_chat_member, chat_member, group_migration)
+    // Level 1: System lifecycle events (my_chat_member, chat_member, group_migration, forum_topic_event)
     // ------------------------------------------------------------------
     if (
       event.eventType === "my_chat_member" ||
       event.eventType === "chat_member" ||
-      event.eventType === "group_migration"
+      event.eventType === "group_migration" ||
+      event.eventType === "forum_topic_event"
     ) {
       if (event.eventType === "group_migration" && event.message) {
         const oldChatId = event.message.migrateFromChatId ?? event.chat?.chatId ?? null;
@@ -113,7 +114,12 @@ export function createDefaultInboundRouter(params: {
             Boolean(event.chat.topicId),
           ),
           title: event.chat.title,
+          topicTitle: event.chat.topicTitle ?? null,
         });
+      }
+
+      if (event.eventType === "forum_topic_event") {
+        return { status: "done" };
       }
 
       if (event.chat?.chatId) {

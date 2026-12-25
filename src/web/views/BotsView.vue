@@ -26,6 +26,12 @@ interface PrecheckData {
   currentBot: BotSummary | null;
   pendingJobsOnCurrentBot: number;
   unknownJobsOnCurrentBot: number;
+  affectedPrivateTopicRoutes?: Array<{
+    id: string;
+    routeKey: string;
+    serviceKey: string;
+    targetTopicId: string;
+  }>;
   checks: PrecheckItem[];
 }
 
@@ -190,7 +196,7 @@ onMounted(() => {
     <header class="card-header">
       <div>
         <h2 class="title">机器人</h2>
-        <p class="subtitle">多机器人 AES-GCM 凭据管理、Webhook 探测与全局手动切换（NB-D18）</p>
+        <p class="subtitle">管理主备 Telegram 机器人、连接探测与全局手动切换</p>
       </div>
       <div class="actions-row">
         <button class="button" type="button" @click="showAddModal = true">
@@ -373,6 +379,21 @@ onMounted(() => {
               <strong>{{ c.label }}</strong>
             </div>
             <p class="notice">{{ c.detail }}</p>
+          </div>
+        </div>
+
+        <div
+          v-if="precheckData.affectedPrivateTopicRoutes && precheckData.affectedPrivateTopicRoutes.length > 0"
+          class="warn-box stack"
+          style="gap: 0.25rem"
+        >
+          <strong>切换后需重新绑定以下私聊话题消息去向：</strong>
+          <div
+            v-for="item in precheckData.affectedPrivateTopicRoutes"
+            :key="item.id"
+            class="notice"
+          >
+            <code>{{ item.routeKey }}</code>（原话题 #{{ item.targetTopicId }}，切换时将自动清空以防投递到失效话题）
           </div>
         </div>
 

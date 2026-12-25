@@ -189,7 +189,7 @@ export async function handleVisitorToAdminContact(params: {
   if (!settings.contactEnabled) {
     await client.sendMessage({
       chatId: chat.chatId,
-      text: "管理员当前已关闭私人联络入口。",
+      text: "管理员当前已关闭访客私信入口。",
       parseMode: null,
     });
     return { status: "ignored", purgeSensitiveText: true };

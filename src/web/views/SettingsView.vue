@@ -261,7 +261,7 @@ onMounted(() => {
       <section class="card stack">
         <h3 class="section-title">非敏感配置快照导出</h3>
         <p class="notice">
-          导出系统设置、机器人元信息、服务作用域、路由与模板配置；绝不包含机器人密钥、服务令牌或登录会话。
+          导出系统设置、机器人元信息、应用权限、消息去向与模板配置；绝不包含机器人密钥、应用令牌或登录会话。
         </p>
         <div>
           <button class="button button-ghost" type="button" :disabled="busy" @click="exportConfig">
