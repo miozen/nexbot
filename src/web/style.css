@@ -666,6 +666,36 @@ code {
   max-width: min(820px, calc(100vw - 1.5rem));
 }
 
+.modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55rem;
+  margin-top: 0.35rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+.binding-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.binding-select {
+  width: 220px;
+  max-width: 100%;
+  padding: 0.38rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.82rem;
+}
+
 @media (max-width: 899px) {
   .app-shell {
     grid-template-columns: 1fr;
@@ -728,6 +758,16 @@ code {
 
   .form-grid {
     grid-template-columns: 1fr;
+  }
+
+  .binding-controls {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .binding-select {
+    flex: 1 1 180px;
+    width: auto;
   }
 }
 

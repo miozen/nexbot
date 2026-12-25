@@ -429,12 +429,12 @@ onMounted(() => {
             </div>
           </details>
 
-          <div class="actions-row">
-            <button class="button" type="submit" :disabled="busy">
-              {{ editingBot ? "保存修改" : "确认登记" }}
-            </button>
+          <div class="modal-footer">
             <button class="button button-ghost" type="button" @click="showAddModal = false">
               取消
+            </button>
+            <button class="button" type="submit" :disabled="busy">
+              {{ editingBot ? "保存" : "创建" }}
             </button>
           </div>
         </form>
@@ -495,14 +495,9 @@ onMounted(() => {
           <input v-model="switchNote" placeholder="例如 主机器人限流，人工切至备用" />
         </label>
 
-        <div class="actions-row">
-          <button
-            class="button"
-            type="button"
-            :disabled="busy || !precheckData.canSwitch"
-            @click="confirmSwitch(false)"
-          >
-            确认执行切换
+        <div class="modal-footer">
+          <button class="button button-ghost" type="button" @click="precheckData = null">
+            取消
           </button>
           <button
             class="button button-warn"
@@ -512,8 +507,13 @@ onMounted(() => {
           >
             作为回滚切回
           </button>
-          <button class="button button-ghost" type="button" @click="precheckData = null">
-            取消
+          <button
+            class="button"
+            type="button"
+            :disabled="busy || !precheckData.canSwitch"
+            @click="confirmSwitch(false)"
+          >
+            确认切换
           </button>
         </div>
       </div>

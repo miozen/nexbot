@@ -188,15 +188,24 @@ onMounted(() => {
       <div
         v-if="bindCodeResult"
         class="ok-box row"
-        style="justify-content: space-between; flex-wrap: wrap"
+        style="gap: 0.4rem; flex-wrap: wrap"
       >
-        <span>
-          请私聊机器人发送：<code>/bind {{ bindCodeResult.code }}</code>（有效期至
-          {{ bindCodeResult.expiresAt.slice(0, 19).replace("T", " ") }} UTC）
-        </span>
-        <button class="button button-ghost button-sm" type="button" @click="copyBindCommand">
-          一键复制
+        <span>请私聊机器人发送：</span>
+        <code>/bind {{ bindCodeResult.code }}</code>
+        <button
+          class="button button-ghost button-sm"
+          type="button"
+          title="复制"
+          aria-label="复制绑定命令"
+          style="padding: 0.2rem 0.35rem"
+          @click="copyBindCommand"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
         </button>
+        <span class="notice">（有效期至 {{ bindCodeResult.expiresAt.slice(0, 19).replace("T", " ") }} UTC）</span>
       </div>
 
       <form class="stack" @submit.prevent="saveSettings">
@@ -251,7 +260,7 @@ onMounted(() => {
         </div>
 
         <div>
-          <button class="button" type="submit" :disabled="busy">保存系统设置</button>
+          <button class="button" type="submit" :disabled="busy">保存</button>
         </div>
       </form>
     </section>
@@ -273,7 +282,7 @@ onMounted(() => {
             <span>修改后注销其他设备的登录会话</span>
           </label>
           <div>
-            <button class="button" type="submit" :disabled="busy">更新密码</button>
+            <button class="button" type="submit" :disabled="busy">保存</button>
           </div>
         </form>
       </section>
