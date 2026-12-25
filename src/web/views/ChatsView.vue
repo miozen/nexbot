@@ -32,6 +32,9 @@ const busy = ref(false);
 
 // Edit modal state
 const editingChat = ref<ChatRow | null>(null);
+const editChatId = ref("");
+const editTopicId = ref("");
+const editChatType = ref<"private" | "private_topic" | "group" | "supergroup" | "channel">("channel");
 const editTitle = ref("");
 const editTopicTitle = ref("");
 
@@ -118,6 +121,13 @@ async function registerManualChat(): Promise<void> {
 
 function openEditModal(chat: ChatRow): void {
   editingChat.value = chat;
+  editChatId.value = chat.chat_id;
+  editTopicId.value = chat.topic_id ?? "";
+  editChatType.value = (
+    ["private", "private_topic", "group", "supergroup", "channel"].includes(chat.chat_type)
+      ? chat.chat_type
+      : "channel"
+  ) as typeof editChatType.value;
   editTitle.value = chat.title || "";
   editTopicTitle.value = chat.topic_title || "";
 }
@@ -129,12 +139,15 @@ async function saveEdit(): Promise<void> {
     await apiRequest(`/api/v1/chats/${editingChat.value.id}`, {
       method: "PATCH",
       body: {
+        chatId: editChatId.value.trim(),
+        topicId: editTopicId.value.trim() || null,
+        chatType: editChatType.value,
         title: editTitle.value,
         topicTitle: editTopicTitle.value,
       },
     });
     editingChat.value = null;
-    emit("notify", "ok", "已更新收发位置名称。");
+    emit("notify", "ok", "已更新收发位置配置。");
     await load();
   } catch (err) {
     emit("notify", "err", err instanceof Error ? err.message : "更新失败");
@@ -171,10 +184,13 @@ onMounted(() => {
     <div class="form-grid">
       <section class="card stack">
         <h3 class="section-title">新建管理员私聊业务话题</h3>
-        <form class="row" @submit.prevent="createTopic">
+        <p class="notice">
+          前提：需先在 Telegram <code>@BotFather</code> → <code>Bot Settings</code> 开启 <code>Threaded Mode</code>，并在「机器人」执行一次连通探测。
+        </p>
+        <form class="row" style="flex-wrap: wrap" @submit.prevent="createTopic">
           <input
             v-model="newTopicName"
-            style="flex: 1; padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text)"
+            style="flex: 1; min-width: 180px; padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text)"
             placeholder="例如 NexBridge 内容同步"
           />
           <button class="button" type="submit" :disabled="busy">创建话题</button>
@@ -183,15 +199,15 @@ onMounted(() => {
 
       <section class="card stack">
         <h3 class="section-title">手动登记频道 / 群组</h3>
-        <form class="row" @submit.prevent="registerManualChat">
+        <form class="row" style="flex-wrap: wrap" @submit.prevent="registerManualChat">
           <input
             v-model="manualChatId"
-            style="width: 150px; padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text)"
+            style="flex: 1; min-width: 140px; padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text)"
             placeholder="-100123456"
           />
           <input
             v-model="manualTitle"
-            style="flex: 1; padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text)"
+            style="flex: 1; min-width: 150px; padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text)"
             placeholder="显示名称（方便后续辨认）"
           />
           <select
@@ -277,7 +293,7 @@ onMounted(() => {
               <td>
                 <div class="actions-row">
                   <button class="button button-ghost button-sm" type="button" @click="openEditModal(c)">
-                    编辑名称
+                    编辑
                   </button>
                   <button class="button button-danger button-sm" type="button" @click="removeChat(c.id)">
                     删除
@@ -292,18 +308,37 @@ onMounted(() => {
 
     <div v-if="editingChat" class="modal-backdrop" @click.self="editingChat = null">
       <div class="modal-dialog stack">
-        <h3 class="section-title">编辑收发位置名称</h3>
-        <p class="notice">
-          位置编号：<code>{{ editingChat.chat_id }}</code>
-          <span v-if="editingChat.topic_id"> / <code>#{{ editingChat.topic_id }}</code></span>
-        </p>
+        <h3 class="section-title">编辑收发位置</h3>
+        <p class="notice">修改会话编号或话题编号时，已绑定到该位置的消息去向会自动同步更新。</p>
         <form class="stack" @submit.prevent="saveEdit">
+          <div class="form-grid">
+            <label class="field">
+              <span>位置类型</span>
+              <select v-model="editChatType">
+                <option value="channel">频道</option>
+                <option value="supergroup">超级群</option>
+                <option value="group">普通群</option>
+                <option value="private_topic">私聊话题</option>
+                <option value="private">私聊</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>会话编号（Chat ID）</span>
+              <input v-model="editChatId" required placeholder="-100123456" />
+            </label>
+          </div>
+          <div class="form-grid">
+            <label class="field">
+              <span>话题编号（Topic ID，可选）</span>
+              <input v-model="editTopicId" placeholder="留空表示整个会话" />
+            </label>
+            <label class="field">
+              <span>会话 / 群组 / 频道名称</span>
+              <input v-model="editTitle" placeholder="例如 合租交流群 或 管理员私聊" />
+            </label>
+          </div>
           <label class="field">
-            <span>会话 / 群组 / 频道名称</span>
-            <input v-model="editTitle" placeholder="例如 合租交流群 或 管理员私聊" />
-          </label>
-          <label v-if="editingChat.topic_id" class="field">
-            <span>话题名称</span>
+            <span>话题名称（可选）</span>
             <input v-model="editTopicTitle" placeholder="例如 NexBridge 暂存区" />
           </label>
           <div class="actions-row">

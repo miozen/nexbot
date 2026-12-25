@@ -67,6 +67,17 @@ async function generateInlineBindCode(): Promise<void> {
   }
 }
 
+async function copyBindCommand(): Promise<void> {
+  if (!bindCodeResult.value) return;
+  const cmd = `/bind ${bindCodeResult.value.code}`;
+  try {
+    await navigator.clipboard.writeText(cmd);
+    emit("notify", "ok", `已复制「${cmd}」，请粘贴发送给机器人。`);
+  } catch {
+    emit("notify", "warn", `浏览器限制自动复制，请手动复制：${cmd}`);
+  }
+}
+
 const setupSteps = computed(() => {
   const s = data.value?.setup;
   const botReady = Boolean(s?.hasActiveBot && s?.webhookVerified);
@@ -198,10 +209,13 @@ onMounted(() => {
               <p class="notice">{{ step.desc }}</p>
               <div
                 v-if="step.key === 'admin' && bindCodeResult && !step.done"
-                class="ok-box"
-                style="font-size: 0.78rem; padding: 0.45rem 0.6rem"
+                class="ok-box row"
+                style="justify-content: space-between; font-size: 0.78rem; padding: 0.45rem 0.6rem; flex-wrap: wrap"
               >
-                私聊机器人发送：<code>/bind {{ bindCodeResult.code }}</code>
+                <span>私聊机器人发送：<code>/bind {{ bindCodeResult.code }}</code></span>
+                <button class="button button-ghost button-sm" type="button" @click="copyBindCommand">
+                  一键复制
+                </button>
               </div>
             </div>
             <div class="actions-row">

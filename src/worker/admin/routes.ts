@@ -17,6 +17,7 @@ import {
   registerBot,
   resolveBotCredentialsById,
   setBotStatus,
+  updateBotConfiguration,
   updateBotIdentityMetadata,
 } from "../db/bots";
 import {
@@ -573,6 +574,48 @@ export function registerAdminRoutes(
     }
   });
 
+  app.patch("/api/v1/bots/:botId", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c, { requireWritable: true });
+    if (!auth.ok) return auth.response;
+
+    let body: {
+      botKey?: string;
+      displayName?: string;
+      role?: BotRole;
+      botToken?: string;
+    };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的 JSON 请求体。", requestId);
+    }
+
+    try {
+      const updated = await updateBotConfiguration({
+        db: auth.db,
+        env: c.env,
+        botId: c.req.param("botId"),
+        botKey: body.botKey,
+        displayName: body.displayName,
+        role: body.role,
+        botToken: body.botToken,
+        requestId,
+      });
+      return c.json(successEnvelope({ bot: updated }, requestId), 200);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "更新机器人失败。";
+      const status = msg.includes("不存在") ? 404 : msg.includes("已被") ? 409 : 400;
+      return jsonErrorResponse(
+        c,
+        status,
+        status === 404 ? "NOT_FOUND" : status === 409 ? "CONFLICT" : "BAD_INPUT",
+        msg,
+        requestId,
+      );
+    }
+  });
+
   app.post("/api/v1/bots/:botId/probe", async (c) => {
     const requestId = c.get("requestId");
     const auth = await requireAdminAuth(c, { requireWritable: true });
@@ -876,11 +919,15 @@ export function registerAdminRoutes(
     });
     const created = await client.createForumTopic({ chatId: adminChatId, name });
     if (!created.ok) {
+      const desc = created.description || "";
+      const isNotForum = /not a forum|topics?_not_enabled|forum/i.test(desc);
       return jsonErrorResponse(
         c,
         422,
         "TELEGRAM_API_ERROR",
-        `创建私聊话题失败：${created.description}`,
+        isNotForum
+          ? "当前机器人尚未在 @BotFather 开启私聊话题模式（Threaded Mode）。请前往 Telegram @BotFather → /mybots → 选中机器人 → Bot Settings 开启 Threaded Mode，再回到「机器人」点击「连通探测」后重试。"
+          : `创建私聊话题失败：${desc}`,
         requestId,
       );
     }
@@ -904,50 +951,164 @@ export function registerAdminRoutes(
 
     const chatIdParam = c.req.param("id");
     const existing = await auth.db
-      .prepare(`SELECT id, title, topic_title FROM chat_targets WHERE id = ? LIMIT 1`)
+      .prepare(
+        `SELECT id, bot_id, chat_id, topic_id, chat_type, title, topic_title
+         FROM chat_targets WHERE id = ? LIMIT 1`,
+      )
       .bind(chatIdParam)
-      .first<{ id: string; title: string; topic_title: string }>();
+      .first<{
+        id: string;
+        bot_id: string;
+        chat_id: string;
+        topic_id: string | null;
+        chat_type: ChatTargetType;
+        title: string;
+        topic_title: string;
+      }>();
 
     if (!existing) {
       return jsonErrorResponse(c, 404, "NOT_FOUND", "收发位置不存在。", requestId);
     }
 
-    let body: { title?: string; topicTitle?: string };
+    let body: {
+      chatId?: string;
+      topicId?: string | null;
+      chatType?: ChatTargetType;
+      title?: string;
+      topicTitle?: string;
+    };
     try {
       body = (await c.req.json()) as typeof body;
     } catch {
       return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的 JSON 请求体。", requestId);
     }
 
+    const nextChatId =
+      body.chatId !== undefined ? body.chatId.trim() : existing.chat_id;
+    if (!nextChatId) {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "会话编号（Chat ID）不能为空。", requestId);
+    }
+    const nextTopicId =
+      body.topicId !== undefined
+        ? body.topicId?.trim() || null
+        : existing.topic_id;
+    const nextTopicKey = nextTopicId ?? "";
+    const allowedTypes: ChatTargetType[] = [
+      "private",
+      "private_topic",
+      "group",
+      "supergroup",
+      "channel",
+    ];
+    const nextChatType: ChatTargetType =
+      body.chatType && allowedTypes.includes(body.chatType)
+        ? body.chatType
+        : existing.chat_type;
     const nextTitle =
       body.title !== undefined ? body.title.trim().slice(0, 128) : existing.title;
     const nextTopicTitle =
       body.topicTitle !== undefined
         ? body.topicTitle.trim().slice(0, 128)
         : existing.topic_title;
-    const nowIso = new Date().toISOString();
 
-    await auth.db.batch([
+    const coordsChanged =
+      nextChatId !== existing.chat_id || nextTopicId !== existing.topic_id;
+    if (coordsChanged) {
+      const dup = await auth.db
+        .prepare(
+          `SELECT id FROM chat_targets
+           WHERE bot_id = ? AND chat_id = ? AND topic_key = ? AND id <> ? LIMIT 1`,
+        )
+        .bind(existing.bot_id, nextChatId, nextTopicKey, chatIdParam)
+        .first<{ id: string }>();
+      if (dup) {
+        return jsonErrorResponse(
+          c,
+          409,
+          "CONFLICT",
+          "已存在相同会话编号与话题编号的收发位置。",
+          requestId,
+        );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const stmts: D1PreparedStatement[] = [
       auth.db
         .prepare(
           `UPDATE chat_targets
-           SET title = ?, topic_title = ?, updated_at = ?
+           SET chat_id = ?,
+               topic_id = ?,
+               topic_key = ?,
+               chat_type = ?,
+               title = ?,
+               topic_title = ?,
+               updated_at = ?
            WHERE id = ?`,
         )
-        .bind(nextTitle, nextTopicTitle, nowIso, chatIdParam),
+        .bind(
+          nextChatId,
+          nextTopicId,
+          nextTopicKey,
+          nextChatType,
+          nextTitle,
+          nextTopicTitle,
+          nowIso,
+          chatIdParam,
+        ),
+    ];
+
+    // Keep bound routes in sync when chatId/topicId is edited
+    if (coordsChanged) {
+      if (existing.topic_id) {
+        stmts.push(
+          auth.db
+            .prepare(
+              `UPDATE routes
+               SET target_chat_id = ?, target_topic_id = ?, updated_at = ?
+               WHERE target_chat_id = ? AND target_topic_id = ?`,
+            )
+            .bind(nextChatId, nextTopicId, nowIso, existing.chat_id, existing.topic_id),
+        );
+      } else {
+        stmts.push(
+          auth.db
+            .prepare(
+              `UPDATE routes
+               SET target_chat_id = ?, target_topic_id = ?, updated_at = ?
+               WHERE target_chat_id = ? AND target_topic_id IS NULL`,
+            )
+            .bind(nextChatId, nextTopicId, nowIso, existing.chat_id),
+        );
+      }
+    }
+
+    stmts.push(
       prepareAuditStatement(auth.db, {
         actor: "owner",
         action: "chat.update",
         entityType: "chat_target",
         entityId: chatIdParam,
-        summary: `更新收发位置名称：${nextTopicTitle || nextTitle || chatIdParam}`,
+        summary: `更新收发位置：${nextTopicTitle || nextTitle || nextChatId}`,
         requestId,
         createdAt: nowIso,
       }),
-    ]);
+    );
+
+    await auth.db.batch(stmts);
 
     return c.json(
-      successEnvelope({ updated: true, title: nextTitle, topicTitle: nextTopicTitle }, requestId),
+      successEnvelope(
+        {
+          updated: true,
+          chatId: nextChatId,
+          topicId: nextTopicId,
+          chatType: nextChatType,
+          title: nextTitle,
+          topicTitle: nextTopicTitle,
+        },
+        requestId,
+      ),
       200,
     );
   });
