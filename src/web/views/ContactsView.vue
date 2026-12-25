@@ -100,20 +100,22 @@ onMounted(() => {
 
     <section class="card stack">
       <h3 class="section-title">全局开关与限流阈值</h3>
-      <form class="form-grid" @submit.prevent="saveSettings">
+      <form class="stack" @submit.prevent="saveSettings">
         <label class="checkbox-row">
           <input v-model="contactEnabled" type="checkbox" />
-          <span>允许非管理员访客通过机器人私信联系管理员</span>
+          <span>开启访客私信（取消勾选并保存即全局关闭，拒收所有非管理员私聊）</span>
         </label>
-        <label class="field">
-          <span>单访客每分钟上限</span>
-          <input v-model.number="perMin" type="number" min="1" />
-        </label>
-        <label class="field">
-          <span>单访客每小时上限</span>
-          <input v-model.number="perHour" type="number" min="1" />
-        </label>
-        <div class="row" style="align-items: flex-end">
+        <div class="form-grid">
+          <label class="field">
+            <span>单访客每分钟上限</span>
+            <input v-model.number="perMin" type="number" min="1" />
+          </label>
+          <label class="field">
+            <span>单访客每小时上限</span>
+            <input v-model.number="perHour" type="number" min="1" />
+          </label>
+        </div>
+        <div>
           <button class="button" type="submit" :disabled="busy">保存配置</button>
         </div>
       </form>
