@@ -164,7 +164,7 @@ onMounted(() => {
             </label>
           </div>
           <div class="actions-row">
-            <button class="button" type="submit" :disabled="busy">保存模板</button>
+            <button class="button" type="submit" :disabled="busy">保存</button>
             <button class="button button-ghost" type="button" :disabled="busy" @click="testSend">
               试发到管理员私聊
             </button>
@@ -208,7 +208,7 @@ onMounted(() => {
           </div>
           <div class="actions-row">
             <button class="button button-ghost button-sm" type="button" @click="selectTemplate(t)">
-              载入编辑
+              编辑
             </button>
             <button class="button button-danger button-sm" type="button" @click="deleteTemplate(t.id)">
               删除

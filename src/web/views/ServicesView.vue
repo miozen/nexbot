@@ -80,6 +80,15 @@ interface NexBridgeMemosConfigView {
   warning: string | null;
 }
 
+interface DraftBindingRow {
+  routeKey: string;
+  chatOptionId: string;
+  direction?: "outbound" | "inbound" | "bidirectional";
+  templatePrefix?: string;
+  isCustom?: boolean;
+  persisted: boolean;
+}
+
 const ACTION_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "send", label: "发送消息" },
   { value: "edit", label: "编辑消息" },
@@ -120,12 +129,19 @@ const selectedActions = ref<string[]>([
 ]);
 const routesText = ref("*");
 
-// Unified Config Modal (Tabs: purposes | basic | memos)
+// Unified Config Modal (Tabs: purposes | basic | security | memos)
 const configuringService = ref<ServiceItem | null>(null);
-const configTab = ref<"purposes" | "basic" | "memos">("purposes");
+const configTab = ref<"purposes" | "basic" | "security" | "memos">("purposes");
 const appBindings = ref<AppBindingsPayload | null>(null);
 const loadingBindings = ref(false);
+
+// Draft state for batch-saving purposes in Tab 1
 const slotSelections = ref<Record<string, string>>({});
+const initialSlotSelections = ref<Record<string, string>>({});
+const draftRepeatableRows = ref<DraftBindingRow[]>([]);
+const draftCustomRows = ref<DraftBindingRow[]>([]);
+const removedRouteKeys = ref<string[]>([]);
+
 const repeatableChatPick = ref<Record<string, string>>({});
 const inlineTopicName = ref("");
 const creatingTopic = ref(false);
@@ -133,7 +149,7 @@ const customRouteKey = ref("");
 const customChatPick = ref("");
 const customDirection = ref<"outbound" | "inbound" | "bidirectional">("outbound");
 
-// Edit basic fields inside Config Modal
+// Edit basic fields inside Config Modal Tab 2
 const editName = ref("");
 const editKind = ref<"http" | "service_binding" | "builtin">("http");
 const editEndpoint = ref("");
@@ -172,10 +188,6 @@ const fixedTemplates = computed(
 
 const repeatableTemplates = computed(
   () => appBindings.value?.templates.filter((t) => t.repeatable) ?? [],
-);
-
-const customBindings = computed(
-  () => appBindings.value?.bindings.filter((b) => b.isCustom) ?? [],
 );
 
 function kindLabel(k: ServiceItem["kind"]): string {
@@ -226,14 +238,18 @@ function chatDisplayName(c: ChatOption): string {
   return `[${chatTypeLabel(c.chat_type)}] ${c.topic_title || c.title || c.chat_id}`;
 }
 
+function chatLabelByOptionId(optionId: string, fallback: string): string {
+  const hit = businessChats.value.find((c) => c.id === optionId);
+  if (hit) return hit.topic_title || hit.title || hit.chat_id;
+  return fallback;
+}
+
 function bindingByRouteKey(routeKey: string): AppBindingItem | undefined {
   return appBindings.value?.bindings.find((b) => b.routeKey === routeKey);
 }
 
-function bindingsForRepeatable(prefix: string): AppBindingItem[] {
-  return (
-    appBindings.value?.bindings.filter((b) => b.matchedTemplateKey === prefix) ?? []
-  );
+function draftRowsForRepeatable(prefix: string): DraftBindingRow[] {
+  return draftRepeatableRows.value.filter((r) => r.templatePrefix === prefix);
 }
 
 function applyAppPreset(preset: { key: string; name: string }): void {
@@ -330,18 +346,48 @@ async function loadAppBindings(serviceKey: string): Promise<void> {
       `/api/v1/apps/${encodeURIComponent(serviceKey)}/bindings`,
     );
     appBindings.value = payload;
+
     const nextSel: Record<string, string> = {};
+    const repRows: DraftBindingRow[] = [];
+    const custRows: DraftBindingRow[] = [];
+
     for (const b of payload.bindings) {
       const hit = businessChats.value.find(
         (c) =>
           c.chat_id === b.targetChatId &&
           (c.topic_id ?? null) === (b.targetTopicId ?? null),
       );
-      if (hit) {
-        nextSel[b.routeKey] = hit.id;
+      const optionId = hit?.id ?? "";
+      nextSel[b.routeKey] = optionId;
+
+      if (b.isCustom) {
+        custRows.push({
+          routeKey: b.routeKey,
+          chatOptionId: optionId,
+          direction: b.direction,
+          isCustom: true,
+          persisted: true,
+        });
+      } else {
+        const matchedTpl = payload.templates.find(
+          (t) => t.repeatable && t.routeKey === b.matchedTemplateKey,
+        );
+        if (matchedTpl) {
+          repRows.push({
+            routeKey: b.routeKey,
+            chatOptionId: optionId,
+            templatePrefix: matchedTpl.routeKey,
+            persisted: true,
+          });
+        }
       }
     }
-    slotSelections.value = nextSel;
+
+    slotSelections.value = { ...nextSel };
+    initialSlotSelections.value = { ...nextSel };
+    draftRepeatableRows.value = repRows;
+    draftCustomRows.value = custRows;
+    removedRouteKeys.value = [];
   } catch (err) {
     emit("notify", "err", err instanceof Error ? err.message : "加载应用用途失败");
   } finally {
@@ -365,58 +411,14 @@ async function loadMemosConfig(): Promise<void> {
   }
 }
 
-async function saveBinding(
-  routeKey: string,
-  chatOptionId: string,
-  extra?: { direction?: "outbound" | "inbound" | "bidirectional" },
-): Promise<void> {
-  if (!configuringService.value) return;
-  const hit = businessChats.value.find((c) => c.id === chatOptionId);
-  if (!hit) {
-    emit("notify", "warn", "请先选择一个收发位置。");
-    return;
-  }
-  busy.value = true;
-  try {
-    const res = await apiRequest<{ addedToAllowedRouteKeys: boolean }>(
-      `/api/v1/apps/${encodeURIComponent(configuringService.value.serviceKey)}/bindings/${encodeURIComponent(routeKey)}`,
-      {
-        method: "PUT",
-        body: {
-          targetChatId: hit.chat_id,
-          targetTopicId: hit.topic_id ?? null,
-          ...(extra?.direction ? { direction: extra.direction } : {}),
-        },
-      },
-    );
-    emit(
-      "notify",
-      "ok",
-      res.addedToAllowedRouteKeys
-        ? "已保存位置绑定，并自动将其加入该应用的允许范围。"
-        : "已保存位置绑定。",
-    );
-    await load();
-  } catch (err) {
-    emit("notify", "err", err instanceof Error ? err.message : "保存绑定失败");
-  } finally {
-    busy.value = false;
+function clearFixedSlot(routeKey: string): void {
+  slotSelections.value[routeKey] = "";
+  if (bindingByRouteKey(routeKey) && !removedRouteKeys.value.includes(routeKey)) {
+    removedRouteKeys.value = [...removedRouteKeys.value, routeKey];
   }
 }
 
-function bindingLocationLabel(b: AppBindingItem): string {
-  const hit = businessChats.value.find(
-    (c) =>
-      c.chat_id === b.targetChatId &&
-      (c.topic_id ?? null) === (b.targetTopicId ?? null),
-  );
-  if (hit) {
-    return hit.topic_title || hit.title || hit.chat_id;
-  }
-  return b.targetChatId ?? b.routeKey;
-}
-
-async function addRepeatableBinding(tpl: AppPurposeTemplate): Promise<void> {
+function stageRepeatableBinding(tpl: AppPurposeTemplate): void {
   const chatOptionId = repeatableChatPick.value[tpl.routeKey] ?? "";
   const hit = businessChats.value.find((c) => c.id === chatOptionId);
   if (!hit) {
@@ -426,33 +428,153 @@ async function addRepeatableBinding(tpl: AppPurposeTemplate): Promise<void> {
   const cleanChat = hit.chat_id.replace(/[^0-9a-z]/gi, "");
   const cleanTopic = hit.topic_id ? `_t${hit.topic_id.replace(/[^0-9a-z]/gi, "")}` : "";
   const autoSuffix = `c${cleanChat}${cleanTopic}`.slice(0, 32).toLowerCase();
-  await saveBinding(`${tpl.routeKey}${autoSuffix}`, chatOptionId);
+  const routeKey = `${tpl.routeKey}${autoSuffix}`;
+
+  if (draftRepeatableRows.value.some((r) => r.routeKey === routeKey)) {
+    emit("notify", "warn", "该群组已在列表中。");
+    return;
+  }
+
+  removedRouteKeys.value = removedRouteKeys.value.filter((k) => k !== routeKey);
+  draftRepeatableRows.value = [
+    ...draftRepeatableRows.value,
+    {
+      routeKey,
+      chatOptionId,
+      templatePrefix: tpl.routeKey,
+      persisted: Boolean(bindingByRouteKey(routeKey)),
+    },
+  ];
+  slotSelections.value[routeKey] = chatOptionId;
   repeatableChatPick.value[tpl.routeKey] = "";
 }
 
-async function addCustomBinding(): Promise<void> {
+function removeRepeatableDraft(routeKey: string): void {
+  draftRepeatableRows.value = draftRepeatableRows.value.filter((r) => r.routeKey !== routeKey);
+  if (bindingByRouteKey(routeKey) && !removedRouteKeys.value.includes(routeKey)) {
+    removedRouteKeys.value = [...removedRouteKeys.value, routeKey];
+  }
+}
+
+function stageCustomBinding(): void {
   const rk = customRouteKey.value.trim();
   if (!rk) {
     emit("notify", "warn", "请填写用途标识。");
     return;
   }
-  await saveBinding(rk, customChatPick.value, { direction: customDirection.value });
+  if (!customChatPick.value) {
+    emit("notify", "warn", "请先选择一个收发位置。");
+    return;
+  }
+  if (draftCustomRows.value.some((r) => r.routeKey === rk)) {
+    emit("notify", "warn", "该用途标识已在列表中。");
+    return;
+  }
+  removedRouteKeys.value = removedRouteKeys.value.filter((k) => k !== rk);
+  draftCustomRows.value = [
+    ...draftCustomRows.value,
+    {
+      routeKey: rk,
+      chatOptionId: customChatPick.value,
+      direction: customDirection.value,
+      isCustom: true,
+      persisted: Boolean(bindingByRouteKey(rk)),
+    },
+  ];
+  slotSelections.value[rk] = customChatPick.value;
   customRouteKey.value = "";
   customChatPick.value = "";
 }
 
-async function removeBinding(routeKey: string): Promise<void> {
-  if (!configuringService.value) return;
+function removeCustomDraft(routeKey: string): void {
+  draftCustomRows.value = draftCustomRows.value.filter((r) => r.routeKey !== routeKey);
+  if (bindingByRouteKey(routeKey) && !removedRouteKeys.value.includes(routeKey)) {
+    removedRouteKeys.value = [...removedRouteKeys.value, routeKey];
+  }
+}
+
+async function saveAllPurposes(): Promise<void> {
+  if (!configuringService.value || !appBindings.value) return;
+  const serviceKey = configuringService.value.serviceKey;
   busy.value = true;
+
   try {
-    await apiRequest(
-      `/api/v1/apps/${encodeURIComponent(configuringService.value.serviceKey)}/bindings/${encodeURIComponent(routeKey)}`,
-      { method: "DELETE" },
-    );
-    emit("notify", "ok", "已解除该用途绑定。");
+    let savedCount = 0;
+    let deletedCount = 0;
+    let addedScope = false;
+
+    // 1. Delete removed bindings
+    for (const rk of removedRouteKeys.value) {
+      const stillSelectedFixed =
+        fixedTemplates.value.some((t) => t.routeKey === rk) &&
+        Boolean(slotSelections.value[rk]);
+      if (stillSelectedFixed) continue;
+      await apiRequest(
+        `/api/v1/apps/${encodeURIComponent(serviceKey)}/bindings/${encodeURIComponent(rk)}`,
+        { method: "DELETE" },
+      );
+      deletedCount += 1;
+    }
+
+    // 2. Save fixed templates that have a selected location and changed (or are new)
+    for (const tpl of fixedTemplates.value) {
+      const optId = slotSelections.value[tpl.routeKey] || "";
+      const initialId = initialSlotSelections.value[tpl.routeKey] || "";
+      if (!optId) continue;
+      if (optId === initialId && bindingByRouteKey(tpl.routeKey)) continue;
+      const hit = businessChats.value.find((c) => c.id === optId);
+      if (!hit) continue;
+      const res = await apiRequest<{ addedToAllowedRouteKeys: boolean }>(
+        `/api/v1/apps/${encodeURIComponent(serviceKey)}/bindings/${encodeURIComponent(tpl.routeKey)}`,
+        {
+          method: "PUT",
+          body: {
+            targetChatId: hit.chat_id,
+            targetTopicId: hit.topic_id ?? null,
+          },
+        },
+      );
+      if (res.addedToAllowedRouteKeys) addedScope = true;
+      savedCount += 1;
+    }
+
+    // 3. Save repeatable & custom draft rows that are new or changed
+    const allDynamicRows = [...draftRepeatableRows.value, ...draftCustomRows.value];
+    for (const row of allDynamicRows) {
+      const optId = slotSelections.value[row.routeKey] || row.chatOptionId;
+      const initialId = initialSlotSelections.value[row.routeKey] || "";
+      if (row.persisted && optId === initialId) continue;
+      const hit = businessChats.value.find((c) => c.id === optId);
+      if (!hit) continue;
+      const res = await apiRequest<{ addedToAllowedRouteKeys: boolean }>(
+        `/api/v1/apps/${encodeURIComponent(serviceKey)}/bindings/${encodeURIComponent(row.routeKey)}`,
+        {
+          method: "PUT",
+          body: {
+            targetChatId: hit.chat_id,
+            targetTopicId: hit.topic_id ?? null,
+            ...(row.direction ? { direction: row.direction } : {}),
+          },
+        },
+      );
+      if (res.addedToAllowedRouteKeys) addedScope = true;
+      savedCount += 1;
+    }
+
+    if (savedCount === 0 && deletedCount === 0) {
+      emit("notify", "ok", "当前没有需要保存的更改。");
+    } else {
+      emit(
+        "notify",
+        "ok",
+        addedScope
+          ? "已保存用途配置，并自动更新了应用允许范围。"
+          : "已保存用途配置。",
+      );
+    }
     await load();
   } catch (err) {
-    emit("notify", "err", err instanceof Error ? err.message : "解除绑定失败");
+    emit("notify", "err", err instanceof Error ? err.message : "保存用途配置失败");
   } finally {
     busy.value = false;
   }
@@ -461,7 +583,7 @@ async function removeBinding(routeKey: string): Promise<void> {
 function requestTestBinding(routeKey: string, label: string): void {
   const b = bindingByRouteKey(routeKey);
   if (!b) {
-    emit("notify", "warn", "请先选择位置并点击「保存」后再测试。");
+    emit("notify", "warn", "请先点击右下角「保存」后再测试。");
     return;
   }
   if (b.direction === "inbound") {
@@ -580,10 +702,10 @@ async function saveBasicConfig(): Promise<void> {
         allowedRouteKeys: routeKeys,
       },
     });
-    emit("notify", "ok", "应用基本设置已保存。");
+    emit("notify", "ok", "已保存基本设置。");
     await load();
   } catch (err) {
-    emit("notify", "err", err instanceof Error ? err.message : "更新应用失败");
+    emit("notify", "err", err instanceof Error ? err.message : "保存失败");
   } finally {
     busy.value = false;
   }
@@ -697,6 +819,15 @@ async function testMemosConfig(): Promise<void> {
   }
 }
 
+async function copyText(val: string, label: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(val);
+    emit("notify", "ok", `已复制${label}`);
+  } catch {
+    emit("notify", "warn", `浏览器限制自动复制，请手动复制：${val}`);
+  }
+}
+
 onMounted(() => {
   void load();
 });
@@ -714,16 +845,60 @@ onMounted(() => {
 
     <div v-if="oneTimeSecrets" class="ok-box stack">
       <strong>一次性接入凭据（仅展示一次，请复制到外部应用配置中）：</strong>
-      <div v-if="oneTimeSecrets.serviceKey">
-        应用标识（X-NexBot-Service）：<code>{{ oneTimeSecrets.serviceKey }}</code>
+      <div v-if="oneTimeSecrets.serviceKey" class="row" style="gap: 0.35rem">
+        <span>应用标识（X-NexBot-Service）：</span>
+        <code>{{ oneTimeSecrets.serviceKey }}</code>
+        <button
+          class="button button-ghost button-sm"
+          type="button"
+          title="复制"
+          aria-label="复制应用标识"
+          style="padding: 0.18rem 0.32rem"
+          @click="copyText(oneTimeSecrets.serviceKey!, '应用标识')"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+        </button>
       </div>
-      <div>应用令牌（API Token）：<code>{{ oneTimeSecrets.apiToken }}</code></div>
-      <div v-if="oneTimeSecrets.callbackSecret">
-        回调签名密钥（Callback Secret）：<code>{{ oneTimeSecrets.callbackSecret }}</code>
+      <div class="row" style="gap: 0.35rem">
+        <span>应用令牌（API Token）：</span>
+        <code>{{ oneTimeSecrets.apiToken }}</code>
+        <button
+          class="button button-ghost button-sm"
+          type="button"
+          title="复制"
+          aria-label="复制应用令牌"
+          style="padding: 0.18rem 0.32rem"
+          @click="copyText(oneTimeSecrets.apiToken, '应用令牌')"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+        </button>
+      </div>
+      <div v-if="oneTimeSecrets.callbackSecret" class="row" style="gap: 0.35rem">
+        <span>回调签名密钥（Callback Secret）：</span>
+        <code>{{ oneTimeSecrets.callbackSecret }}</code>
+        <button
+          class="button button-ghost button-sm"
+          type="button"
+          title="复制"
+          aria-label="复制回调签名密钥"
+          style="padding: 0.18rem 0.32rem"
+          @click="copyText(oneTimeSecrets.callbackSecret!, '回调签名密钥')"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+        </button>
       </div>
       <div>
         <button class="button button-ghost button-sm" type="button" @click="oneTimeSecrets = null">
-          我已保存，关闭提示
+          关闭
         </button>
       </div>
     </div>
@@ -820,6 +995,15 @@ onMounted(() => {
             基本设置
           </button>
           <button
+            v-if="configuringService.kind !== 'builtin'"
+            class="tab"
+            :class="{ active: configTab === 'security' }"
+            type="button"
+            @click="configTab = 'security'"
+          >
+            安全与凭据
+          </button>
+          <button
             v-if="configuringService.serviceKey === 'nexbridge_builtin'"
             class="tab"
             :class="{ active: configTab === 'memos' }"
@@ -830,7 +1014,7 @@ onMounted(() => {
           </button>
         </div>
 
-        <!-- Tab 1: Purposes & Location Bindings -->
+        <!-- Tab 1: Purposes & Location Bindings (Batch Save at Footer) -->
         <template v-if="configTab === 'purposes'">
           <div v-if="loadingBindings || !appBindings" class="notice">正在加载用途配置...</div>
           <template v-else>
@@ -857,18 +1041,30 @@ onMounted(() => {
                     <span v-if="tpl.required" class="badge badge-warn">必填</span>
                     <span
                       class="badge"
-                      :class="bindingByRouteKey(tpl.routeKey)?.ready ? 'badge-ok' : 'badge-muted'"
+                      :class="
+                        slotSelections[tpl.routeKey] && bindingByRouteKey(tpl.routeKey)?.ready
+                          ? 'badge-ok'
+                          : slotSelections[tpl.routeKey]
+                            ? 'badge-warn'
+                            : 'badge-muted'
+                      "
                     >
-                      {{ bindingByRouteKey(tpl.routeKey)?.ready ? "已就绪" : "未绑定" }}
+                      {{
+                        slotSelections[tpl.routeKey] && bindingByRouteKey(tpl.routeKey)?.ready
+                          ? "已就绪"
+                          : slotSelections[tpl.routeKey]
+                            ? "待保存"
+                            : "未绑定"
+                      }}
                     </span>
                   </div>
                   <p class="notice">{{ tpl.description }}</p>
                 </div>
 
-                <div class="row" style="flex-wrap: wrap">
+                <div class="binding-controls">
                   <select
                     v-model="slotSelections[tpl.routeKey]"
-                    style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                    class="binding-select"
                   >
                     <option value="">-- 选择收发位置 --</option>
                     <option
@@ -880,14 +1076,6 @@ onMounted(() => {
                     </option>
                   </select>
                   <button
-                    class="button button-sm"
-                    type="button"
-                    :disabled="busy || !slotSelections[tpl.routeKey]"
-                    @click="saveBinding(tpl.routeKey, slotSelections[tpl.routeKey] || '')"
-                  >
-                    保存
-                  </button>
-                  <button
                     v-if="bindingByRouteKey(tpl.routeKey)"
                     class="button button-ghost button-sm"
                     type="button"
@@ -897,13 +1085,13 @@ onMounted(() => {
                     测试
                   </button>
                   <button
-                    v-if="bindingByRouteKey(tpl.routeKey)"
+                    v-if="slotSelections[tpl.routeKey] || bindingByRouteKey(tpl.routeKey)"
                     class="button button-danger button-sm"
                     type="button"
                     :disabled="busy"
-                    @click="removeBinding(tpl.routeKey)"
+                    @click="clearFixedSlot(tpl.routeKey)"
                   >
-                    解绑
+                    移除
                   </button>
                 </div>
               </article>
@@ -923,21 +1111,38 @@ onMounted(() => {
               <p class="notice">{{ tpl.description }}</p>
 
               <div
-                v-for="b in bindingsForRepeatable(tpl.routeKey)"
-                :key="b.id"
+                v-for="row in draftRowsForRepeatable(tpl.routeKey)"
+                :key="row.routeKey"
                 class="list-item"
                 style="background: var(--surface); flex-wrap: wrap"
               >
-                <div class="row">
-                  <strong>{{ bindingLocationLabel(b) }}</strong>
-                  <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
-                    {{ b.callbackMissing ? "缺回调地址" : b.ready ? "已就绪" : "待绑定" }}
+                <div class="row" style="flex: 1 1 180px; min-width: 0">
+                  <strong>{{ chatLabelByOptionId(slotSelections[row.routeKey] || row.chatOptionId, row.routeKey) }}</strong>
+                  <span
+                    class="badge"
+                    :class="
+                      !row.persisted
+                        ? 'badge-warn'
+                        : bindingByRouteKey(row.routeKey)?.ready
+                          ? 'badge-ok'
+                          : 'badge-warn'
+                    "
+                  >
+                    {{
+                      !row.persisted
+                        ? "待保存"
+                        : bindingByRouteKey(row.routeKey)?.callbackMissing
+                          ? "缺回调地址"
+                          : bindingByRouteKey(row.routeKey)?.ready
+                            ? "已就绪"
+                            : "待保存"
+                    }}
                   </span>
                 </div>
-                <div class="row" style="flex-wrap: wrap">
+                <div class="binding-controls">
                   <select
-                    v-model="slotSelections[b.routeKey]"
-                    style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                    v-model="slotSelections[row.routeKey]"
+                    class="binding-select"
                   >
                     <option value="">-- 选择群组 --</option>
                     <option
@@ -949,18 +1154,11 @@ onMounted(() => {
                     </option>
                   </select>
                   <button
-                    class="button button-sm"
-                    type="button"
-                    :disabled="busy || !slotSelections[b.routeKey]"
-                    @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
-                  >
-                    保存
-                  </button>
-                  <button
+                    v-if="row.persisted"
                     class="button button-ghost button-sm"
                     type="button"
                     :disabled="busy"
-                    @click="requestTestBinding(b.routeKey, `${tpl.label} (${b.routeKey.slice(tpl.routeKey.length)})`)"
+                    @click="requestTestBinding(row.routeKey, chatLabelByOptionId(row.chatOptionId, row.routeKey))"
                   >
                     测试
                   </button>
@@ -968,17 +1166,18 @@ onMounted(() => {
                     class="button button-danger button-sm"
                     type="button"
                     :disabled="busy"
-                    @click="removeBinding(b.routeKey)"
+                    @click="removeRepeatableDraft(row.routeKey)"
                   >
                     移除
                   </button>
                 </div>
               </div>
 
-              <div class="row" style="flex-wrap: wrap">
+              <div class="binding-controls">
                 <select
                   v-model="repeatableChatPick[tpl.routeKey]"
-                  style="flex: 1 1 200px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  class="binding-select"
+                  style="flex: 1 1 200px; width: auto"
                 >
                   <option value="">-- 选择已登记的群组或话题 --</option>
                   <option
@@ -990,34 +1189,41 @@ onMounted(() => {
                   </option>
                 </select>
                 <button
-                  class="button button-sm"
+                  class="button button-ghost button-sm"
                   type="button"
                   :disabled="busy || !repeatableChatPick[tpl.routeKey]"
-                  @click="addRepeatableBinding(tpl)"
+                  @click="stageRepeatableBinding(tpl)"
                 >
-                  + 添加群组
+                  + 添加
                 </button>
               </div>
             </div>
 
-            <div v-if="customBindings.length > 0 || appBindings.templates.length === 0" class="stack">
+            <div v-if="draftCustomRows.length > 0 || appBindings.templates.length === 0" class="stack">
               <h4 class="section-title" style="font-size: 0.88rem">自定义用途</h4>
               <article
-                v-for="b in customBindings"
-                :key="b.id"
+                v-for="row in draftCustomRows"
+                :key="row.routeKey"
                 class="list-item"
                 style="flex-wrap: wrap"
               >
-                <div class="row">
-                  <code>{{ b.routeKey }}</code>
-                  <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
-                    {{ b.ready ? "已就绪" : "未就绪" }}
+                <div class="row" style="flex: 1 1 160px; min-width: 0">
+                  <code>{{ row.routeKey }}</code>
+                  <span
+                    class="badge"
+                    :class="
+                      row.persisted && bindingByRouteKey(row.routeKey)?.ready
+                        ? 'badge-ok'
+                        : 'badge-warn'
+                    "
+                  >
+                    {{ row.persisted && bindingByRouteKey(row.routeKey)?.ready ? "已就绪" : "待保存" }}
                   </span>
                 </div>
-                <div class="row" style="flex-wrap: wrap">
+                <div class="binding-controls">
                   <select
-                    v-model="slotSelections[b.routeKey]"
-                    style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                    v-model="slotSelections[row.routeKey]"
+                    class="binding-select"
                   >
                     <option value="">-- 选择收发位置 --</option>
                     <option v-for="c in businessChats" :key="c.id" :value="c.id">
@@ -1025,18 +1231,11 @@ onMounted(() => {
                     </option>
                   </select>
                   <button
-                    class="button button-sm"
-                    type="button"
-                    :disabled="busy || !slotSelections[b.routeKey]"
-                    @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
-                  >
-                    保存
-                  </button>
-                  <button
+                    v-if="row.persisted"
                     class="button button-ghost button-sm"
                     type="button"
                     :disabled="busy"
-                    @click="requestTestBinding(b.routeKey, b.routeKey)"
+                    @click="requestTestBinding(row.routeKey, row.routeKey)"
                   >
                     测试
                   </button>
@@ -1044,9 +1243,9 @@ onMounted(() => {
                     class="button button-danger button-sm"
                     type="button"
                     :disabled="busy"
-                    @click="removeBinding(b.routeKey)"
+                    @click="removeCustomDraft(row.routeKey)"
                   >
-                    解绑
+                    移除
                   </button>
                 </div>
               </article>
@@ -1054,12 +1253,12 @@ onMounted(() => {
               <div v-if="appBindings.templates.length === 0" class="row" style="flex-wrap: wrap">
                 <input
                   v-model="customRouteKey"
-                  style="flex: 1 1 160px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  style="flex: 1 1 150px; min-width: 0; max-width: 100%; padding: 0.38rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                   placeholder="用途标识（如 muse.news）"
                 />
                 <select
                   v-model="customDirection"
-                  style="padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  style="padding: 0.38rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 >
                   <option value="outbound">发送通知</option>
                   <option value="inbound">接收消息</option>
@@ -1067,25 +1266,28 @@ onMounted(() => {
                 </select>
                 <select
                   v-model="customChatPick"
-                  style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  class="binding-select"
+                  style="flex: 1 1 180px; width: auto"
                 >
                   <option value="">-- 选择收发位置 --</option>
                   <option v-for="c in businessChats" :key="c.id" :value="c.id">
                     {{ chatDisplayName(c) }}
                   </option>
                 </select>
-                <button class="button button-sm" type="button" :disabled="busy" @click="addCustomBinding">
-                  + 添加用途
+                <button class="button button-ghost button-sm" type="button" :disabled="busy" @click="stageCustomBinding">
+                  + 添加
                 </button>
               </div>
             </div>
           </template>
-          <div class="actions-row">
-            <button class="button button-ghost" type="button" @click="closeConfigModal">关闭</button>
+
+          <div class="modal-footer">
+            <button class="button button-ghost" type="button" @click="closeConfigModal">取消</button>
+            <button class="button" type="button" :disabled="busy" @click="saveAllPurposes">保存</button>
           </div>
         </template>
 
-        <!-- Tab 2: Basic Settings & Token Rotation -->
+        <!-- Tab 2: Basic Settings ONLY -->
         <template v-else-if="configTab === 'basic'">
           <form class="stack" @submit.prevent="saveBasicConfig">
             <label class="field">
@@ -1133,24 +1335,26 @@ onMounted(() => {
               </label>
             </div>
 
-            <div class="actions-row">
-              <button class="button" type="submit" :disabled="busy">保存基本设置</button>
-              <button class="button button-ghost" type="button" @click="closeConfigModal">关闭</button>
+            <div class="modal-footer">
+              <button class="button button-ghost" type="button" @click="closeConfigModal">取消</button>
+              <button class="button" type="submit" :disabled="busy">保存</button>
             </div>
           </form>
+        </template>
 
-          <div
-            v-if="configuringService.kind !== 'builtin'"
-            class="card-subtle stack"
-            style="margin-top: 0.25rem"
-          >
-            <strong style="font-size: 0.85rem">安全与凭据</strong>
+        <!-- Tab 3: Security & Credentials (External Apps Only) -->
+        <template v-else-if="configTab === 'security'">
+          <div class="card-subtle stack">
+            <strong style="font-size: 0.9rem">接入凭据与令牌轮换</strong>
             <p class="notice">
-              如果外部应用的 API Token 疑似泄露，可在此轮换。轮换后旧令牌会立即失效。
+              应用标识（<code>X-NexBot-Service</code>）：<code>{{ configuringService.serviceKey }}</code>
+            </p>
+            <p class="notice">
+              API Token 在创建时仅明文展示一次，后端仅存不可逆哈希。若外部应用密钥疑似泄露或需要重置，可点击下方按钮轮换新令牌。
             </p>
             <div>
               <button
-                class="button button-warn button-sm"
+                class="button button-warn"
                 type="button"
                 :disabled="busy"
                 @click="pendingRotateService = configuringService"
@@ -1159,9 +1363,13 @@ onMounted(() => {
               </button>
             </div>
           </div>
+
+          <div class="modal-footer">
+            <button class="button button-ghost" type="button" @click="closeConfigModal">关闭</button>
+          </div>
         </template>
 
-        <!-- Tab 3: NexBridge Memos Config -->
+        <!-- Tab 3/4: NexBridge Memos Config -->
         <template v-else-if="configTab === 'memos'">
           <div v-if="loadingMemosConfig" class="notice">正在加载 Memos 配置...</div>
           <form v-else class="stack" @submit.prevent="saveMemosConfig(false)">
@@ -1205,9 +1413,16 @@ onMounted(() => {
               />
             </label>
 
-            <div class="actions-row">
-              <button class="button" type="submit" :disabled="savingMemosConfig">
-                {{ savingMemosConfig ? "保存中..." : "保存配置" }}
+            <div class="modal-footer">
+              <button
+                v-if="memosConfig?.source === 'db' && memosConfig?.memosTokenConfigured"
+                class="button button-warn"
+                type="button"
+                style="margin-right: auto"
+                :disabled="savingMemosConfig"
+                @click="saveMemosConfig(true)"
+              >
+                清除后台 Token
               </button>
               <button
                 class="button button-ghost"
@@ -1217,17 +1432,11 @@ onMounted(() => {
               >
                 {{ testingMemos ? "测试中..." : "测试连通" }}
               </button>
-              <button
-                v-if="memosConfig?.source === 'db' && memosConfig?.memosTokenConfigured"
-                class="button button-warn"
-                type="button"
-                :disabled="savingMemosConfig"
-                @click="saveMemosConfig(true)"
-              >
-                清除后台 Token
-              </button>
               <button class="button button-ghost" type="button" @click="closeConfigModal">
-                关闭
+                取消
+              </button>
+              <button class="button" type="submit" :disabled="savingMemosConfig">
+                {{ savingMemosConfig ? "保存中..." : "保存" }}
               </button>
             </div>
           </form>
@@ -1314,11 +1523,11 @@ onMounted(() => {
             </label>
           </div>
 
-          <div class="actions-row">
-            <button class="button" type="submit" :disabled="busy">创建并生成接入凭据</button>
+          <div class="modal-footer">
             <button class="button button-ghost" type="button" @click="showCreateModal = false">
               取消
             </button>
+            <button class="button" type="submit" :disabled="busy">创建</button>
           </div>
         </form>
       </div>
@@ -1331,17 +1540,17 @@ onMounted(() => {
         <p class="notice">
           即将向 <strong>{{ pendingTestConfirm.targetDesc }}</strong>（用途：{{ pendingTestConfirm.label }}）发送一条真实 Telegram 测试消息，群内成员或频道订阅者可见。确认继续吗？
         </p>
-        <div class="actions-row">
+        <div class="modal-footer">
+          <button class="button button-ghost" type="button" @click="pendingTestConfirm = null">
+            取消
+          </button>
           <button
             class="button"
             type="button"
             :disabled="busy"
             @click="executeTestBinding(pendingTestConfirm.routeKey)"
           >
-            确认发送测试消息
-          </button>
-          <button class="button button-ghost" type="button" @click="pendingTestConfirm = null">
-            取消
+            确认发送
           </button>
         </div>
       </div>
@@ -1357,12 +1566,12 @@ onMounted(() => {
         <div class="warn-box">
           轮换后原令牌会<strong>立即失效</strong>，外部应用在更新为新令牌前将无法发送消息。
         </div>
-        <div class="actions-row">
-          <button class="button button-warn" type="button" :disabled="busy" @click="executeRotateToken">
-            确认轮换令牌
-          </button>
+        <div class="modal-footer">
           <button class="button button-ghost" type="button" @click="pendingRotateService = null">
             取消
+          </button>
+          <button class="button button-warn" type="button" :disabled="busy" @click="executeRotateToken">
+            确认轮换
           </button>
         </div>
       </div>
@@ -1378,12 +1587,12 @@ onMounted(() => {
         <div class="warn-box">
           删除后该应用的接入令牌会立即失效，并会同步清除其名下所有消息去向与旧按钮令牌；历史任务记录将保留供追溯，之后也可随时重建同名应用。
         </div>
-        <div class="actions-row">
-          <button class="button button-danger" type="button" :disabled="busy" @click="executeDeleteService">
-            确认删除
-          </button>
+        <div class="modal-footer">
           <button class="button button-ghost" type="button" @click="pendingDeleteService = null">
             取消
+          </button>
+          <button class="button button-danger" type="button" :disabled="busy" @click="executeDeleteService">
+            确认删除
           </button>
         </div>
       </div>

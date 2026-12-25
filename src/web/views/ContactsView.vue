@@ -116,7 +116,7 @@ onMounted(() => {
           </label>
         </div>
         <div>
-          <button class="button" type="submit" :disabled="busy">保存配置</button>
+          <button class="button" type="submit" :disabled="busy">保存</button>
         </div>
       </form>
     </section>

@@ -218,7 +218,7 @@ onMounted(() => {
             <option value="supergroup">超级群</option>
             <option value="group">普通群</option>
           </select>
-          <button class="button" type="submit" :disabled="busy">登记</button>
+          <button class="button" type="submit" :disabled="busy">添加</button>
         </form>
       </section>
     </div>
@@ -341,11 +341,11 @@ onMounted(() => {
             <span>话题名称（可选）</span>
             <input v-model="editTopicTitle" placeholder="例如 NexBridge 暂存区" />
           </label>
-          <div class="actions-row">
-            <button class="button" type="submit" :disabled="busy">保存修改</button>
+          <div class="modal-footer">
             <button class="button button-ghost" type="button" @click="editingChat = null">
               取消
             </button>
+            <button class="button" type="submit" :disabled="busy">保存</button>
           </div>
         </form>
       </div>

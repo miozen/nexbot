@@ -621,12 +621,12 @@ onMounted(() => {
             </div>
           </details>
 
-          <div class="actions-row">
-            <button class="button" type="submit" :disabled="busy">
-              {{ editingRoute ? "保存修改" : "确认启用" }}
-            </button>
+          <div class="modal-footer">
             <button class="button button-ghost" type="button" @click="showModal = false">
               取消
+            </button>
+            <button class="button" type="submit" :disabled="busy">
+              {{ editingRoute ? "保存" : "创建" }}
             </button>
           </div>
         </form>
