@@ -344,7 +344,7 @@ code {
   font-weight: 600;
 }
 
-.field input,
+.field input:not([type="checkbox"]):not([type="radio"]),
 .field select,
 .field textarea {
   width: 100%;
@@ -357,7 +357,7 @@ code {
   font-weight: 400;
 }
 
-.field input:focus,
+.field input:not([type="checkbox"]):not([type="radio"]):focus,
 .field select:focus,
 .field textarea:focus {
   outline: 2px solid var(--accent);
@@ -369,7 +369,22 @@ code {
   align-items: center;
   gap: 0.45rem;
   font-size: 0.83rem;
+  font-weight: 400;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.checkbox-row input[type="checkbox"] {
+  width: auto;
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.checkbox-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
+  margin-top: 0.25rem;
 }
 
 .button {
@@ -624,7 +639,7 @@ code {
 
 .modal-dialog {
   width: 100%;
-  max-width: 600px;
+  max-width: min(600px, calc(100vw - 1.5rem));
   max-height: 88vh;
   overflow-y: auto;
   background: var(--surface);
@@ -632,6 +647,10 @@ code {
   border-radius: var(--radius-lg);
   padding: var(--space-lg);
   box-shadow: var(--shadow-md);
+}
+
+.modal-dialog-wide {
+  max-width: min(820px, calc(100vw - 1.5rem));
 }
 
 @media (max-width: 899px) {
@@ -684,6 +703,18 @@ code {
   .list-item:has(> .actions-row) {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .modal-backdrop {
+    padding: 0.5rem;
+  }
+
+  .modal-dialog {
+    padding: var(--space-md);
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr;
   }
 }
 

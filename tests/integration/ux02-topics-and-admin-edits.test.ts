@@ -308,5 +308,73 @@ describe("UX-02 Integration: Topic Auto-Capture, Visitor Source Badge & Admin Ed
     expect(overviewJson.data.setup.webhookVerified).toBe(true);
     expect(overviewJson.data.setup.businessChatCount).toBe(1);
     expect(overviewJson.data.setup.enabledRouteCount).toBe(1);
+
+    // 10. PATCH /api/v1/chats/:id edits chatId/topicId/chatType and syncs bound route
+    const moveChatRes = await app.fetch(
+      new Request(`https://nexbot.example/api/v1/chats/${bizTopic!.id}`, {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({
+          chatId: "-1009999",
+          topicId: "99",
+          chatType: "supergroup",
+          title: "新合租群",
+          topicTitle: "新提醒话题",
+        }),
+      }),
+      cfgEnv,
+    );
+    expect(moveChatRes.status).toBe(200);
+
+    const routesAfterMove = (await (
+      await app.fetch(
+        new Request("https://nexbot.example/api/v1/routes", {
+          method: "GET",
+          headers: { Cookie: cookie },
+        }),
+        cfgEnv,
+      )
+    ).json()) as {
+      data: {
+        routes: Array<{
+          id: string;
+          targetChatId: string | null;
+          targetTopicId: string | null;
+        }>;
+      };
+    };
+    const syncedRoute = routesAfterMove.data.routes.find(
+      (r) => r.id === createdRoute.data.route.id,
+    );
+    expect(syncedRoute?.targetChatId).toBe("-1009999");
+    expect(syncedRoute?.targetTopicId).toBe("99");
+
+    // 11. PATCH /api/v1/bots/:botId edits displayName, role, botKey & optional token
+    const patchBotRes = await app.fetch(
+      new Request(`https://nexbot.example/api/v1/bots/${bot.id}`, {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({
+          displayName: "主用网关机器人",
+          role: "primary",
+          botKey: "main_v2",
+          botToken: "999111222:AAUpdatedBotTokenForUx02Test00002",
+        }),
+      }),
+      cfgEnv,
+    );
+    expect(patchBotRes.status).toBe(200);
+    const patchBotJson = (await patchBotRes.json()) as {
+      data: {
+        bot: {
+          displayName: string;
+          botKey: string;
+          webhookUrl: string | null;
+        };
+      };
+    };
+    expect(patchBotJson.data.bot.displayName).toBe("主用网关机器人");
+    expect(patchBotJson.data.bot.botKey).toBe("main_v2");
+    expect(patchBotJson.data.bot.webhookUrl).toBeNull();
   });
 });

@@ -102,6 +102,17 @@ async function generateBindCode(): Promise<void> {
   }
 }
 
+async function copyBindCommand(): Promise<void> {
+  if (!bindCodeResult.value) return;
+  const cmd = `/bind ${bindCodeResult.value.code}`;
+  try {
+    await navigator.clipboard.writeText(cmd);
+    emit("notify", "ok", `已复制「${cmd}」，请粘贴发送给机器人。`);
+  } catch {
+    emit("notify", "warn", `浏览器限制自动复制，请手动复制：${cmd}`);
+  }
+}
+
 async function changePassword(): Promise<void> {
   if (newPassword.value.length < 12) {
     emit("notify", "err", "新密码长度至少需要 12 位。");
@@ -174,9 +185,18 @@ onMounted(() => {
           刷新绑定状态
         </button>
       </div>
-      <div v-if="bindCodeResult" class="ok-box">
-        请私聊机器人发送：<code>/bind {{ bindCodeResult.code }}</code>（有效期至
-        {{ bindCodeResult.expiresAt.slice(0, 19).replace("T", " ") }} UTC）
+      <div
+        v-if="bindCodeResult"
+        class="ok-box row"
+        style="justify-content: space-between; flex-wrap: wrap"
+      >
+        <span>
+          请私聊机器人发送：<code>/bind {{ bindCodeResult.code }}</code>（有效期至
+          {{ bindCodeResult.expiresAt.slice(0, 19).replace("T", " ") }} UTC）
+        </span>
+        <button class="button button-ghost button-sm" type="button" @click="copyBindCommand">
+          一键复制
+        </button>
       </div>
 
       <form class="stack" @submit.prevent="saveSettings">

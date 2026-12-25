@@ -575,11 +575,10 @@ onMounted(() => {
                 <div class="actions-row">
                   <button
                     class="button button-sm"
-                    :class="activeAppKey === s.serviceKey ? 'button-ghost' : ''"
                     type="button"
                     @click="loadAppBindings(s.serviceKey)"
                   >
-                    {{ activeAppKey === s.serviceKey ? "正在配置" : "配置用途" }}
+                    配置用途
                   </button>
                   <button class="button button-ghost button-sm" type="button" @click="openEditModal(s)">
                     编辑
@@ -603,64 +602,189 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- UX-04: In-Page App Purpose Binding Workbench -->
-    <section v-if="appBindings" class="card stack">
-      <div class="card-header">
-        <div>
-          <h3 class="section-title">
-            {{ appBindings.service.displayName }} · 用途与收发位置配置
-          </h3>
-          <p class="notice">
-            为每个用途选择对应的收发位置，点击「保存」后即可直接点击「测试」验证效果。
-          </p>
-        </div>
-        <button class="button button-ghost button-sm" type="button" @click="activeAppKey = null; appBindings = null">
-          收起面板
-        </button>
-      </div>
-
-      <div v-if="loadingBindings" class="notice">正在加载用途配置...</div>
-
-      <template v-else>
-        <!-- Quick create private topic inline -->
-        <div class="card-subtle row" style="justify-content: space-between; flex-wrap: wrap">
-          <span class="notice">还没有专用私聊话题？可直接在这里新建，新建后会立刻出现在下方下拉框中：</span>
-          <form class="row" @submit.prevent="quickCreateTopic">
-            <input
-              v-model="inlineTopicName"
-              style="padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-              placeholder="输入话题名称"
-            />
-            <button class="button button-ghost button-sm" type="submit" :disabled="creatingTopic">
-              + 新建私聊话题
-            </button>
-          </form>
+    <!-- UX-04: App Purpose Binding Modal -->
+    <div
+      v-if="appBindings"
+      class="modal-backdrop"
+      @click.self="activeAppKey = null; appBindings = null"
+    >
+      <div class="modal-dialog modal-dialog-wide stack">
+        <div class="card-header">
+          <div>
+            <h3 class="section-title">
+              {{ appBindings.service.displayName }} · 用途与收发位置配置
+            </h3>
+            <p class="notice">
+              为每个用途选择对应的收发位置，点击「保存」后即可直接点击「测试」验证效果。
+            </p>
+          </div>
+          <button
+            class="button button-ghost button-sm"
+            type="button"
+            @click="activeAppKey = null; appBindings = null"
+          >
+            关闭
+          </button>
         </div>
 
-        <!-- Fixed Catalog Purposes -->
-        <div v-if="fixedTemplates.length > 0" class="stack">
-          <article v-for="tpl in fixedTemplates" :key="tpl.routeKey" class="list-item" style="flex-wrap: wrap">
-            <div class="stack" style="gap: 0.25rem; flex: 1; min-width: 240px">
-              <div class="row">
-                <strong>{{ tpl.label }}</strong>
-                <span class="badge badge-muted">{{ tpl.directionHint }}</span>
-                <span v-if="tpl.required" class="badge badge-warn">必填</span>
-                <span
-                  class="badge"
-                  :class="bindingByRouteKey(tpl.routeKey)?.ready ? 'badge-ok' : 'badge-muted'"
+        <div v-if="loadingBindings" class="notice">正在加载用途配置...</div>
+
+        <template v-else>
+          <!-- Quick create private topic inline -->
+          <div class="card-subtle row" style="justify-content: space-between; flex-wrap: wrap">
+            <span class="notice">还没有专用私聊话题？可直接在这里新建，新建后会立刻出现在下方下拉框中：</span>
+            <form class="row" @submit.prevent="quickCreateTopic">
+              <input
+                v-model="inlineTopicName"
+                style="padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                placeholder="输入话题名称"
+              />
+              <button class="button button-ghost button-sm" type="submit" :disabled="creatingTopic">
+                + 新建私聊话题
+              </button>
+            </form>
+          </div>
+
+          <!-- Fixed Catalog Purposes -->
+          <div v-if="fixedTemplates.length > 0" class="stack">
+            <article v-for="tpl in fixedTemplates" :key="tpl.routeKey" class="list-item" style="flex-wrap: wrap">
+              <div class="stack" style="gap: 0.25rem; flex: 1; min-width: 240px">
+                <div class="row">
+                  <strong>{{ tpl.label }}</strong>
+                  <span class="badge badge-muted">{{ tpl.directionHint }}</span>
+                  <span v-if="tpl.required" class="badge badge-warn">必填</span>
+                  <span
+                    class="badge"
+                    :class="bindingByRouteKey(tpl.routeKey)?.ready ? 'badge-ok' : 'badge-muted'"
+                  >
+                    {{ bindingByRouteKey(tpl.routeKey)?.ready ? "已就绪" : "未绑定" }}
+                  </span>
+                </div>
+                <p class="notice">{{ tpl.description }}</p>
+              </div>
+
+              <div class="row" style="flex-wrap: wrap">
+                <select
+                  v-model="slotSelections[tpl.routeKey]"
+                  style="min-width: 220px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 >
-                  {{ bindingByRouteKey(tpl.routeKey)?.ready ? "已就绪" : "未绑定" }}
+                  <option value="">-- 选择收发位置 --</option>
+                  <option
+                    v-for="c in filteredChatsFor(tpl.allowedLocations)"
+                    :key="c.id"
+                    :value="c.id"
+                  >
+                    {{ chatDisplayName(c) }}
+                  </option>
+                </select>
+                <button
+                  class="button button-sm"
+                  type="button"
+                  :disabled="busy || !slotSelections[tpl.routeKey]"
+                  @click="saveBinding(tpl.routeKey, slotSelections[tpl.routeKey] || '')"
+                >
+                  保存
+                </button>
+                <button
+                  v-if="bindingByRouteKey(tpl.routeKey)"
+                  class="button button-ghost button-sm"
+                  type="button"
+                  :disabled="busy"
+                  @click="requestTestBinding(tpl.routeKey, tpl.label)"
+                >
+                  测试
+                </button>
+                <button
+                  v-if="bindingByRouteKey(tpl.routeKey)"
+                  class="button button-danger button-sm"
+                  type="button"
+                  :disabled="busy"
+                  @click="removeBinding(tpl.routeKey)"
+                >
+                  解绑
+                </button>
+              </div>
+            </article>
+          </div>
+
+          <!-- Repeatable Catalog Purposes (e.g. NexSub Car Groups) -->
+          <div v-for="tpl in repeatableTemplates" :key="tpl.routeKey" class="card-subtle stack">
+            <div class="row">
+              <strong>{{ tpl.label }}</strong>
+              <span class="badge badge-muted">{{ tpl.directionHint }}</span>
+              <span
+                v-if="tpl.requiresCallbackEndpoint && !appBindings.service.hasCallbackChannel"
+                class="badge badge-warn"
+              >
+                未配置回调地址，按钮点击暂无法回传
+              </span>
+            </div>
+            <p class="notice">{{ tpl.description }}</p>
+
+            <div
+              v-for="b in bindingsForRepeatable(tpl.routeKey)"
+              :key="b.id"
+              class="list-item"
+              style="background: var(--surface); flex-wrap: wrap"
+            >
+              <div class="row">
+                <strong>{{ b.routeKey.slice(tpl.routeKey.length) }}</strong>
+                <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
+                  {{ b.callbackMissing ? "缺回调地址" : b.ready ? "已就绪" : "待绑定" }}
                 </span>
               </div>
-              <p class="notice">{{ tpl.description }}</p>
+              <div class="row" style="flex-wrap: wrap">
+                <select
+                  v-model="slotSelections[b.routeKey]"
+                  style="min-width: 210px; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                >
+                  <option value="">-- 选择群组 --</option>
+                  <option
+                    v-for="c in filteredChatsFor(tpl.allowedLocations)"
+                    :key="c.id"
+                    :value="c.id"
+                  >
+                    {{ chatDisplayName(c) }}
+                  </option>
+                </select>
+                <button
+                  class="button button-sm"
+                  type="button"
+                  :disabled="busy || !slotSelections[b.routeKey]"
+                  @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
+                >
+                  保存
+                </button>
+                <button
+                  class="button button-ghost button-sm"
+                  type="button"
+                  :disabled="busy"
+                  @click="requestTestBinding(b.routeKey, `${tpl.label} (${b.routeKey.slice(tpl.routeKey.length)})`)"
+                >
+                  测试
+                </button>
+                <button
+                  class="button button-danger button-sm"
+                  type="button"
+                  :disabled="busy"
+                  @click="removeBinding(b.routeKey)"
+                >
+                  移除
+                </button>
+              </div>
             </div>
 
             <div class="row" style="flex-wrap: wrap">
+              <input
+                v-model="repeatableSuffix[tpl.routeKey]"
+                style="width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                :placeholder="tpl.suffixPlaceholder || '填写英文标识'"
+              />
               <select
-                v-model="slotSelections[tpl.routeKey]"
-                style="min-width: 220px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                v-model="repeatableChatPick[tpl.routeKey]"
+                style="min-width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
               >
-                <option value="">-- 选择收发位置 --</option>
+                <option value="">-- 选择群组或话题 --</option>
                 <option
                   v-for="c in filteredChatsFor(tpl.allowedLocations)"
                   :key="c.id"
@@ -672,212 +796,97 @@ onMounted(() => {
               <button
                 class="button button-sm"
                 type="button"
-                :disabled="busy || !slotSelections[tpl.routeKey]"
-                @click="saveBinding(tpl.routeKey, slotSelections[tpl.routeKey] || '')"
-              >
-                保存
-              </button>
-              <button
-                v-if="bindingByRouteKey(tpl.routeKey)"
-                class="button button-ghost button-sm"
-                type="button"
                 :disabled="busy"
-                @click="requestTestBinding(tpl.routeKey, tpl.label)"
+                @click="addRepeatableBinding(tpl)"
               >
-                测试
-              </button>
-              <button
-                v-if="bindingByRouteKey(tpl.routeKey)"
-                class="button button-danger button-sm"
-                type="button"
-                :disabled="busy"
-                @click="removeBinding(tpl.routeKey)"
-              >
-                解绑
+                + 添加
               </button>
             </div>
-          </article>
-        </div>
-
-        <!-- Repeatable Catalog Purposes (e.g. NexSub Car Groups) -->
-        <div v-for="tpl in repeatableTemplates" :key="tpl.routeKey" class="card-subtle stack">
-          <div class="row">
-            <strong>{{ tpl.label }}</strong>
-            <span class="badge badge-muted">{{ tpl.directionHint }}</span>
-            <span
-              v-if="tpl.requiresCallbackEndpoint && !appBindings.service.hasCallbackChannel"
-              class="badge badge-warn"
-            >
-              未配置回调地址，按钮点击暂无法回传
-            </span>
           </div>
-          <p class="notice">{{ tpl.description }}</p>
 
-          <div
-            v-for="b in bindingsForRepeatable(tpl.routeKey)"
-            :key="b.id"
-            class="list-item"
-            style="background: var(--surface); flex-wrap: wrap"
-          >
-            <div class="row">
-              <strong>{{ b.routeKey.slice(tpl.routeKey.length) }}</strong>
-              <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
-                {{ b.callbackMissing ? "缺回调地址" : b.ready ? "已就绪" : "待绑定" }}
-              </span>
-            </div>
-            <div class="row" style="flex-wrap: wrap">
-              <select
-                v-model="slotSelections[b.routeKey]"
-                style="min-width: 210px; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-              >
-                <option value="">-- 选择群组 --</option>
-                <option
-                  v-for="c in filteredChatsFor(tpl.allowedLocations)"
-                  :key="c.id"
-                  :value="c.id"
+          <!-- Custom / Third-party Purposes -->
+          <div v-if="customBindings.length > 0 || appBindings.templates.length === 0" class="stack">
+            <h4 class="section-title" style="font-size: 0.88rem">自定义用途</h4>
+            <article
+              v-for="b in customBindings"
+              :key="b.id"
+              class="list-item"
+              style="flex-wrap: wrap"
+            >
+              <div class="row">
+                <code>{{ b.routeKey }}</code>
+                <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
+                  {{ b.ready ? "已就绪" : "未就绪" }}
+                </span>
+              </div>
+              <div class="row" style="flex-wrap: wrap">
+                <select
+                  v-model="slotSelections[b.routeKey]"
+                  style="min-width: 210px; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 >
-                  {{ chatDisplayName(c) }}
-                </option>
-              </select>
-              <button
-                class="button button-sm"
-                type="button"
-                :disabled="busy || !slotSelections[b.routeKey]"
-                @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
-              >
-                保存
-              </button>
-              <button
-                class="button button-ghost button-sm"
-                type="button"
-                :disabled="busy"
-                @click="requestTestBinding(b.routeKey, `${tpl.label} (${b.routeKey.slice(tpl.routeKey.length)})`)"
-              >
-                测试
-              </button>
-              <button
-                class="button button-danger button-sm"
-                type="button"
-                :disabled="busy"
-                @click="removeBinding(b.routeKey)"
-              >
-                移除
-              </button>
-            </div>
-          </div>
+                  <option value="">-- 选择收发位置 --</option>
+                  <option v-for="c in businessChats" :key="c.id" :value="c.id">
+                    {{ chatDisplayName(c) }}
+                  </option>
+                </select>
+                <button
+                  class="button button-sm"
+                  type="button"
+                  :disabled="busy || !slotSelections[b.routeKey]"
+                  @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
+                >
+                  保存
+                </button>
+                <button
+                  class="button button-ghost button-sm"
+                  type="button"
+                  :disabled="busy"
+                  @click="requestTestBinding(b.routeKey, b.routeKey)"
+                >
+                  测试
+                </button>
+                <button
+                  class="button button-danger button-sm"
+                  type="button"
+                  :disabled="busy"
+                  @click="removeBinding(b.routeKey)"
+                >
+                  解绑
+                </button>
+              </div>
+            </article>
 
-          <div class="row" style="flex-wrap: wrap">
-            <input
-              v-model="repeatableSuffix[tpl.routeKey]"
-              style="width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-              :placeholder="tpl.suffixPlaceholder || '填写英文标识'"
-            />
-            <select
-              v-model="repeatableChatPick[tpl.routeKey]"
-              style="min-width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-            >
-              <option value="">-- 选择群组或话题 --</option>
-              <option
-                v-for="c in filteredChatsFor(tpl.allowedLocations)"
-                :key="c.id"
-                :value="c.id"
-              >
-                {{ chatDisplayName(c) }}
-              </option>
-            </select>
-            <button
-              class="button button-sm"
-              type="button"
-              :disabled="busy"
-              @click="addRepeatableBinding(tpl)"
-            >
-              + 添加
-            </button>
-          </div>
-        </div>
-
-        <!-- Custom / Third-party Purposes -->
-        <div v-if="customBindings.length > 0 || appBindings.templates.length === 0" class="stack">
-          <h4 class="section-title" style="font-size: 0.88rem">自定义用途</h4>
-          <article
-            v-for="b in customBindings"
-            :key="b.id"
-            class="list-item"
-            style="flex-wrap: wrap"
-          >
-            <div class="row">
-              <code>{{ b.routeKey }}</code>
-              <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
-                {{ b.ready ? "已就绪" : "未就绪" }}
-              </span>
-            </div>
-            <div class="row" style="flex-wrap: wrap">
+            <div v-if="appBindings.templates.length === 0" class="row" style="flex-wrap: wrap">
+              <input
+                v-model="customRouteKey"
+                style="width: 190px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                placeholder="用途标识（如 app.notify）"
+              />
               <select
-                v-model="slotSelections[b.routeKey]"
-                style="min-width: 210px; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                v-model="customDirection"
+                style="padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+              >
+                <option value="outbound">发送通知</option>
+                <option value="inbound">接收消息</option>
+                <option value="bidirectional">收发都要</option>
+              </select>
+              <select
+                v-model="customChatPick"
+                style="min-width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
               >
                 <option value="">-- 选择收发位置 --</option>
                 <option v-for="c in businessChats" :key="c.id" :value="c.id">
                   {{ chatDisplayName(c) }}
                 </option>
               </select>
-              <button
-                class="button button-sm"
-                type="button"
-                :disabled="busy || !slotSelections[b.routeKey]"
-                @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
-              >
-                保存
-              </button>
-              <button
-                class="button button-ghost button-sm"
-                type="button"
-                :disabled="busy"
-                @click="requestTestBinding(b.routeKey, b.routeKey)"
-              >
-                测试
-              </button>
-              <button
-                class="button button-danger button-sm"
-                type="button"
-                :disabled="busy"
-                @click="removeBinding(b.routeKey)"
-              >
-                解绑
+              <button class="button button-sm" type="button" :disabled="busy" @click="addCustomBinding">
+                + 添加用途
               </button>
             </div>
-          </article>
-
-          <div v-if="appBindings.templates.length === 0" class="row" style="flex-wrap: wrap">
-            <input
-              v-model="customRouteKey"
-              style="width: 190px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-              placeholder="用途标识（如 app.notify）"
-            />
-            <select
-              v-model="customDirection"
-              style="padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-            >
-              <option value="outbound">发送通知</option>
-              <option value="inbound">接收消息</option>
-              <option value="bidirectional">收发都要</option>
-            </select>
-            <select
-              v-model="customChatPick"
-              style="min-width: 210px; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-            >
-              <option value="">-- 选择收发位置 --</option>
-              <option v-for="c in businessChats" :key="c.id" :value="c.id">
-                {{ chatDisplayName(c) }}
-              </option>
-            </select>
-            <button class="button button-sm" type="button" :disabled="busy" @click="addCustomBinding">
-              + 添加用途
-            </button>
           </div>
-        </div>
-      </template>
-    </section>
+        </template>
+      </div>
+    </div>
 
     <!-- Secondary confirmation modal before sending test message to group/channel -->
     <div v-if="pendingTestConfirm" class="modal-backdrop" @click.self="pendingTestConfirm = null">
@@ -925,10 +934,21 @@ onMounted(() => {
             <label class="field">
               <span>连接方式</span>
               <select v-model="kind" :disabled="Boolean(editingService)">
-                <option value="http">HTTP 回调（外部服务）</option>
+                <option value="http">HTTP 回调（外部服务，推荐）</option>
                 <option value="service_binding">Cloudflare Worker 直连</option>
-                <option value="builtin">网关内置模块</option>
+                <option v-if="editingService?.kind === 'builtin'" value="builtin">
+                  网关内置模块
+                </option>
               </select>
+              <span class="notice">
+                {{
+                  kind === "http"
+                    ? "常用：外部应用有独立域名（如 NexSub）时选此项；若只发通知不收按钮回调，地址可留空。"
+                    : kind === "service_binding"
+                      ? "高级：仅限同一 Cloudflare 账号下已在 wrangler.jsonc 配置 Service Binding 时选用。"
+                      : "系统内置模块，直接运行在 NexBot 网关内部。"
+                }}
+              </span>
             </label>
             <label v-if="kind === 'service_binding'" class="field">
               <span>Worker Binding 名称</span>
@@ -942,7 +962,7 @@ onMounted(() => {
 
           <div class="field">
             <span>允许的能力范围</span>
-            <div class="row" style="flex-wrap: wrap; gap: 0.75rem; margin-top: 0.25rem">
+            <div class="checkbox-grid">
               <label v-for="opt in ACTION_OPTIONS" :key="opt.value" class="checkbox-row">
                 <input
                   type="checkbox"

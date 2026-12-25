@@ -44,8 +44,9 @@ const bots = ref<BotSummary[]>([]);
 const switchLogs = ref<SwitchLog[]>([]);
 const loading = ref(true);
 
-// Register bot form
+// Register / Edit bot form
 const showAddModal = ref(false);
+const editingBot = ref<BotSummary | null>(null);
 const formBotKey = ref("main");
 const formDisplayName = ref("");
 const formRole = ref<BotRole>("primary");
@@ -54,12 +55,23 @@ const formActivate = ref(true);
 const busy = ref(false);
 
 function openAddBotModal(): void {
+  editingBot.value = null;
   const hasPrimary = bots.value.some((b) => b.botKey === "main");
   formRole.value = hasPrimary ? "backup" : "primary";
   formBotKey.value = hasPrimary ? `backup${bots.value.length > 1 ? bots.value.length : ""}` : "main";
   formDisplayName.value = hasPrimary ? "备用机器人" : "主用机器人";
   formToken.value = "";
   formActivate.value = !hasPrimary;
+  showAddModal.value = true;
+}
+
+function openEditBotModal(bot: BotSummary): void {
+  editingBot.value = bot;
+  formBotKey.value = bot.botKey;
+  formDisplayName.value = bot.displayName;
+  formRole.value = bot.role;
+  formToken.value = "";
+  formActivate.value = bot.status === "active";
   showAddModal.value = true;
 }
 
@@ -101,9 +113,35 @@ async function load(): Promise<void> {
   }
 }
 
-async function addBot(): Promise<void> {
+async function submitBot(): Promise<void> {
   busy.value = true;
   try {
+    if (editingBot.value) {
+      const keyChanged = formBotKey.value.trim().toLowerCase() !== editingBot.value.botKey;
+      await apiRequest(`/api/v1/bots/${editingBot.value.id}`, {
+        method: "PATCH",
+        body: {
+          botKey: formBotKey.value,
+          displayName: formDisplayName.value,
+          role: formRole.value,
+          ...(formToken.value.trim() ? { botToken: formToken.value.trim() } : {}),
+        },
+      });
+      showAddModal.value = false;
+      editingBot.value = null;
+      formToken.value = "";
+      emit(
+        "notify",
+        keyChanged ? "warn" : "ok",
+        keyChanged
+          ? "机器人配置已更新。由于修改了路径标识，请点击「注册 Webhook」重新注册。"
+          : "机器人配置已更新。",
+      );
+      await load();
+      emit("changed");
+      return;
+    }
+
     await apiRequest("/api/v1/bots", {
       method: "POST",
       body: {
@@ -122,7 +160,11 @@ async function addBot(): Promise<void> {
     await load();
     emit("changed");
   } catch (err) {
-    emit("notify", "err", err instanceof Error ? err.message : "登记失败");
+    emit(
+      "notify",
+      "err",
+      err instanceof Error ? err.message : editingBot.value ? "更新失败" : "登记失败",
+    );
   } finally {
     busy.value = false;
   }
@@ -258,6 +300,14 @@ onMounted(() => {
               class="button button-ghost button-sm"
               type="button"
               :disabled="busy"
+              @click="openEditBotModal(bot)"
+            >
+              编辑
+            </button>
+            <button
+              class="button button-ghost button-sm"
+              type="button"
+              :disabled="busy"
               @click="probeBot(bot, false)"
             >
               连通探测
@@ -326,28 +376,43 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- Add Bot Modal (UX-03 simplified) -->
+    <!-- Add / Edit Bot Modal -->
     <div v-if="showAddModal" class="modal-backdrop" @click.self="showAddModal = false">
       <div class="modal-dialog stack">
-        <h3 class="section-title">登记机器人</h3>
+        <h3 class="section-title">{{ editingBot ? "编辑机器人" : "登记机器人" }}</h3>
         <p class="notice">
-          只需填写从 <code>@BotFather</code> 获取的 Bot Token 与易读名称，其余参数已自动填好。
+          {{
+            editingBot
+              ? "可修改名称、角色、Webhook 路径标识，或粘贴新 Token 进行替换（留空则保持原 Token 不变）。"
+              : "只需填写从 @BotFather 获取的 Bot Token 与易读名称，其余参数已自动填好。"
+          }}
         </p>
-        <form class="stack" @submit.prevent="addBot">
+        <form class="stack" @submit.prevent="submitBot">
           <label class="field">
             <span>机器人名称</span>
             <input v-model="formDisplayName" required placeholder="例如 主用机器人 或 备用机器人" />
           </label>
           <label class="field">
-            <span>Telegram Bot Token（加密存储，不会回显明文）</span>
-            <input v-model="formToken" type="password" required placeholder="123456789:AA..." />
+            <span>
+              {{
+                editingBot
+                  ? "替换 Telegram Bot Token（可选，留空保持原 Token 不变）"
+                  : "Telegram Bot Token（加密存储，不会回显明文）"
+              }}
+            </span>
+            <input
+              v-model="formToken"
+              type="password"
+              :required="!editingBot"
+              :placeholder="editingBot ? '留空表示不修改 Token' : '123456789:AA...'"
+            />
           </label>
-          <label class="checkbox-row">
+          <label v-if="!editingBot" class="checkbox-row">
             <input v-model="formActivate" type="checkbox" />
             <span>登记后立即设为主用机器人</span>
           </label>
 
-          <details class="advanced-details">
+          <details class="advanced-details" :open="Boolean(editingBot)">
             <summary>高级参数（机器人角色与 Webhook 路径标识，默认已自动填好）</summary>
             <div class="form-grid">
               <label class="field">
@@ -366,7 +431,9 @@ onMounted(() => {
           </details>
 
           <div class="actions-row">
-            <button class="button" type="submit" :disabled="busy">确认登记</button>
+            <button class="button" type="submit" :disabled="busy">
+              {{ editingBot ? "保存修改" : "确认登记" }}
+            </button>
             <button class="button button-ghost" type="button" @click="showAddModal = false">
               取消
             </button>

@@ -335,3 +335,113 @@ export async function updateBotIdentityMetadata(params: {
     )
     .run();
 }
+
+export async function updateBotConfiguration(params: {
+  db: D1Database;
+  env: WorkerBindings;
+  botId: string;
+  botKey?: string;
+  displayName?: string;
+  role?: BotRole;
+  botToken?: string;
+  requestId: string;
+}): Promise<BotSummary> {
+  const existing = await getBotById(params.db, params.botId);
+  if (!existing) {
+    throw new Error("机器人不存在。");
+  }
+
+  const nextKey =
+    params.botKey !== undefined
+      ? params.botKey.trim().toLowerCase()
+      : existing.botKey;
+  if (!BOT_KEY_PATTERN.test(nextKey)) {
+    throw new Error("botKey 必须为 2–32 位小写字母、数字、连字符或下划线。");
+  }
+
+  if (nextKey !== existing.botKey) {
+    const dup = await params.db
+      .prepare(`SELECT id FROM bots WHERE bot_key = ? AND id <> ? LIMIT 1`)
+      .bind(nextKey, params.botId)
+      .first<{ id: string }>();
+    if (dup) {
+      throw new Error(`机器人标识 ${nextKey} 已被其他机器人占用。`);
+    }
+  }
+
+  const nextName =
+    params.displayName !== undefined
+      ? params.displayName.trim()
+      : existing.displayName;
+  if (nextName.length < 1 || nextName.length > 64) {
+    throw new Error("机器人显示名称长度须为 1–64 个字符。");
+  }
+
+  const nextRole: BotRole =
+    params.role === "primary" || params.role === "backup" || params.role === "other"
+      ? params.role
+      : existing.role;
+
+  const nowIso = new Date().toISOString();
+  const keyChanged = nextKey !== existing.botKey;
+  const stmts: D1PreparedStatement[] = [
+    params.db
+      .prepare(
+        `UPDATE bots
+         SET bot_key = ?,
+             display_name = ?,
+             role = ?,
+             webhook_url = CASE WHEN ? = 1 THEN NULL ELSE webhook_url END,
+             webhook_verified_at = CASE WHEN ? = 1 THEN NULL ELSE webhook_verified_at END,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        nextKey,
+        nextName,
+        nextRole,
+        keyChanged ? 1 : 0,
+        keyChanged ? 1 : 0,
+        nowIso,
+        params.botId,
+      ),
+  ];
+
+  const cleanToken = params.botToken?.trim() ?? "";
+  if (cleanToken) {
+    if (!/^\d{5,20}:[A-Za-z0-9_-]{20,}$/.test(cleanToken)) {
+      throw new Error("Bot Token 格式无效。");
+    }
+    const tokenEnc = await encryptCredential(
+      params.env.NEXBOT_CREDENTIALS_KEY,
+      cleanToken,
+    );
+    const hint = maskSecretHint(cleanToken);
+    stmts.push(
+      params.db
+        .prepare(
+          `UPDATE bot_secrets
+           SET bot_token_enc = ?, bot_token_hint = ?, updated_at = ?
+           WHERE bot_id = ?`,
+        )
+        .bind(tokenEnc, hint, nowIso, params.botId),
+    );
+  }
+
+  stmts.push(
+    prepareAuditStatement(params.db, {
+      actor: "owner",
+      action: "bot.update",
+      entityType: "bot",
+      entityId: params.botId,
+      summary: `更新机器人 ${nextName}（${nextKey}）${cleanToken ? "及凭据 Token" : ""}`,
+      requestId: params.requestId,
+      createdAt: nowIso,
+    }),
+  );
+
+  await params.db.batch(stmts);
+  const updated = await getBotById(params.db, params.botId);
+  if (!updated) throw new Error("更新机器人配置后读取失败。");
+  return updated;
+}
