@@ -5,20 +5,26 @@ import {
 } from "../contact/relay";
 import { prepareAuditStatement } from "../db/audit";
 import { resolveBotCredentialsById } from "../db/bots";
-import { consumeCallbackToken, validateCallbackToken } from "../db/callbacks";
+import {
+  consumeCallbackToken,
+  releaseCallbackToken,
+  validateCallbackToken,
+} from "../db/callbacks";
 import {
   consumeAdminBindCode,
   getPrivateContactByAdminTopic,
+  getPrivateContactByVisitor,
+  lookupVisitorByAdminReplyMessage,
 } from "../db/contacts";
 import { readInstallationState } from "../db/installation";
 import {
   evaluateRouteAccessPolicy,
   listEnabledInboundRoutes,
   listSubscribedRoutesForChat,
-  matchExactChatTopicRoute,
   matchExactCommandRoute,
   migrateGroupChatId,
   normalizeChatTargetType,
+  selectBestChatTopicRoute,
   upsertChatTarget,
 } from "../db/routes";
 import { getServiceByKey } from "../db/services";
@@ -77,12 +83,13 @@ export function createDefaultInboundRouter(params: {
       event.actor?.tgUserId === installation.adminTgUserId;
 
     // ------------------------------------------------------------------
-    // Level 1: System lifecycle events (my_chat_member, chat_member, group_migration)
+    // Level 1: System lifecycle events (my_chat_member, chat_member, group_migration, forum_topic_event)
     // ------------------------------------------------------------------
     if (
       event.eventType === "my_chat_member" ||
       event.eventType === "chat_member" ||
-      event.eventType === "group_migration"
+      event.eventType === "group_migration" ||
+      event.eventType === "forum_topic_event"
     ) {
       if (event.eventType === "group_migration" && event.message) {
         const oldChatId = event.message.migrateFromChatId ?? event.chat?.chatId ?? null;
@@ -107,7 +114,12 @@ export function createDefaultInboundRouter(params: {
             Boolean(event.chat.topicId),
           ),
           title: event.chat.title,
+          topicTitle: event.chat.topicTitle ?? null,
         });
+      }
+
+      if (event.eventType === "forum_topic_event") {
+        return { status: "done" };
       }
 
       if (event.chat?.chatId) {
@@ -281,11 +293,13 @@ export function createDefaultInboundRouter(params: {
       });
 
       if (!pushRes.ok) {
+        // UX-01 Defect #6: Release single-use token on delivery failure/timeout so user can retry
+        if (tokenRec.singleUse) {
+          await releaseCallbackToken(db, tokenRec.token);
+        }
         await client.answerCallbackQuery({
           callbackQueryId: event.callback.callbackQueryId,
-          text: pushRes.timedOut
-            ? "处理中，请稍候…"
-            : "业务服务暂不可用，请稍后重试。",
+          text: "提交未确认，请再点一次。",
           showAlert: false,
         });
         return { status: "done" };
@@ -343,18 +357,24 @@ export function createDefaultInboundRouter(params: {
     }
 
     // ------------------------------------------------------------------
-    // Level 4: Admin reply inside dedicated private contact topic
+    // Level 4: Admin reply inside dedicated private contact topic OR reply-to-message in no-topic DM
     // ------------------------------------------------------------------
-    if (
-      isAdmin &&
-      event.chat?.chatType === "private" &&
-      event.chat.topicId
-    ) {
-      const contact = await getPrivateContactByAdminTopic(
-        db,
-        creds.bot.id,
-        event.chat.topicId,
-      );
+    if (isAdmin && event.chat?.chatType === "private") {
+      let contact = event.chat.topicId
+        ? await getPrivateContactByAdminTopic(db, creds.bot.id, event.chat.topicId)
+        : null;
+
+      if (!contact && !event.chat.topicId && event.message?.replyToMessageId) {
+        const visitorId = await lookupVisitorByAdminReplyMessage(
+          db,
+          creds.bot.id,
+          event.message.replyToMessageId,
+        );
+        if (visitorId) {
+          contact = await getPrivateContactByVisitor(db, creds.bot.id, visitorId);
+        }
+      }
+
       if (contact) {
         return handleAdminTopicToVisitorRelay({
           db,
@@ -367,30 +387,18 @@ export function createDefaultInboundRouter(params: {
     }
 
     // ------------------------------------------------------------------
-    // Level 5: Exact (chat_id, topic_id) route match (strict access_policy, NEVER falls through on deny)
+    // Level 5: Exact (chat_id, topic_id) route match (command-aware, strict access_policy, NEVER falls through on deny)
     // ------------------------------------------------------------------
     const inboundRoutes = await listEnabledInboundRoutes(db);
     if (event.chat) {
-      const exactRoute = matchExactChatTopicRoute(
-        inboundRoutes,
-        event.chat.chatId,
-        event.chat.topicId,
-      );
+      const exactRoute = selectBestChatTopicRoute({
+        routes: inboundRoutes,
+        chatId: event.chat.chatId,
+        topicId: event.chat.topicId,
+        command: event.eventType === "command" ? (event.message?.command ?? null) : null,
+      });
 
       if (exactRoute) {
-        // In bound groups, ignore ordinary non-command chatter unless route has no command filter
-        const isGroupChat =
-          event.chat.chatType === "group" || event.chat.chatType === "supergroup";
-        if (
-          isGroupChat &&
-          exactRoute.commandPatterns.length > 0 &&
-          (event.eventType !== "command" ||
-            !event.message?.command ||
-            !exactRoute.commandPatterns.includes(event.message.command))
-        ) {
-          return { status: "ignored" };
-        }
-
         const access = evaluateRouteAccessPolicy({
           route: exactRoute,
           actorTgUserId: event.actor?.tgUserId ?? null,

@@ -113,6 +113,7 @@ export type InboundEventType =
   | "chat_member"
   | "my_chat_member"
   | "group_migration"
+  | "forum_topic_event"
   | "unknown";
 
 export type InboundEventStatus =
@@ -142,6 +143,7 @@ export interface NormalizedInboundEvent {
     chatType: string;
     title: string | null;
     topicId: string | null;
+    topicTitle?: string | null;
   } | null;
   actor: {
     tgUserId: string;
@@ -151,6 +153,7 @@ export interface NormalizedInboundEvent {
   } | null;
   message: {
     messageId: string;
+    replyToMessageId?: string | null;
     text: string;
     command: string | null;
     commandArgs: string;

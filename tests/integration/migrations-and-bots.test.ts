@@ -34,7 +34,7 @@ describe("NB-02 Integration: D1 Migrations, Health Check & Multi-Bot Credential 
       ...testEnv,
       APP_ENV: "test",
       APP_VERSION: "0.1.0",
-      EXPECTED_SCHEMA_VERSION: "5",
+      EXPECTED_SCHEMA_VERSION: "6",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
     };
 
@@ -47,7 +47,7 @@ describe("NB-02 Integration: D1 Migrations, Health Check & Multi-Bot Credential 
     const healthJson = (await healthResp.json()) as ApiSuccess<HealthStatusData>;
     expect(healthJson.ok).toBe(true);
     expect(healthJson.data.checks.schema).toBe("compatible");
-    expect(healthJson.data.checks.schemaVersion).toBe(5);
+    expect(healthJson.data.checks.schemaVersion).toBe(6);
 
     // Register primary active bot and backup standby bot
     const mainBot = await registerBot({

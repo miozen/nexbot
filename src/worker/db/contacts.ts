@@ -423,12 +423,73 @@ export async function getInboundMediaRef(
   };
 }
 
+export async function clearPrivateContactAdminTopic(
+  db: D1Database,
+  botId: string,
+  visitorTgUserId: string,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE private_contacts
+       SET admin_topic_id = NULL, updated_at = ?
+       WHERE bot_id = ? AND visitor_tg_user_id = ?`,
+    )
+    .bind(new Date().toISOString(), botId, visitorTgUserId)
+    .run();
+}
+
+export async function recordContactRelayMessage(params: {
+  db: D1Database;
+  botId: string;
+  adminMessageId: string;
+  visitorTgUserId: string;
+  ttlDays?: number;
+}): Promise<void> {
+  const now = new Date();
+  const expiresAt = new Date(
+    now.getTime() + (params.ttlDays ?? 7) * 24 * 3600 * 1000,
+  ).toISOString();
+  await params.db
+    .prepare(
+      `INSERT INTO contact_relay_messages (
+         bot_id, admin_message_id, visitor_tg_user_id, expires_at, created_at
+       ) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(bot_id, admin_message_id) DO UPDATE SET
+         visitor_tg_user_id = excluded.visitor_tg_user_id,
+         expires_at = excluded.expires_at`,
+    )
+    .bind(
+      params.botId,
+      params.adminMessageId,
+      params.visitorTgUserId,
+      expiresAt,
+      now.toISOString(),
+    )
+    .run();
+}
+
+export async function lookupVisitorByAdminReplyMessage(
+  db: D1Database,
+  botId: string,
+  adminMessageId: string,
+): Promise<string | null> {
+  const row = await db
+    .prepare(
+      `SELECT visitor_tg_user_id FROM contact_relay_messages
+       WHERE bot_id = ? AND admin_message_id = ? AND expires_at > ?
+       LIMIT 1`,
+    )
+    .bind(botId, adminMessageId, new Date().toISOString())
+    .first<{ visitor_tg_user_id: string }>();
+  return row?.visitor_tg_user_id ?? null;
+}
+
 export async function cleanupExpiredContactAndRoutingArtifacts(params: {
   db: D1Database;
   now?: Date;
 }): Promise<number> {
   const nowIso = (params.now ?? new Date()).toISOString();
-  const [r1, r2, r3] = await params.db.batch([
+  const [r1, r2, r3, r4] = await params.db.batch([
     params.db
       .prepare(`DELETE FROM rate_limit_buckets WHERE expires_at < ?`)
       .bind(nowIso),
@@ -438,10 +499,14 @@ export async function cleanupExpiredContactAndRoutingArtifacts(params: {
     params.db
       .prepare(`DELETE FROM inbound_media_refs WHERE expires_at < ?`)
       .bind(nowIso),
+    params.db
+      .prepare(`DELETE FROM contact_relay_messages WHERE expires_at < ?`)
+      .bind(nowIso),
   ]);
   return (
     (r1?.meta.changes ?? 0) +
     (r2?.meta.changes ?? 0) +
-    (r3?.meta.changes ?? 0)
+    (r3?.meta.changes ?? 0) +
+    (r4?.meta.changes ?? 0)
   );
 }

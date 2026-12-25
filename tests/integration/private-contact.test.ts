@@ -48,7 +48,7 @@ describe("NB-03 Integration: Private Contact Two-Way Relay, Media, Rate Limit, B
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "5",
+      EXPECTED_SCHEMA_VERSION: "6",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
     };
 
@@ -274,7 +274,7 @@ describe("NB-03 Integration: Private Contact Two-Way Relay, Media, Rate Limit, B
         (c) =>
           c.method === "sendMessage" &&
           String(c.body.chat_id) === "888002" &&
-          String(c.body.text).includes("已关闭私人联络"),
+          String(c.body.text).includes("已关闭访客私信"),
       ),
     ).toBe(true);
     expect(calls.some((c) => String(c.body.chat_id) === "777001")).toBe(false);

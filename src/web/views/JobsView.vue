@@ -47,6 +47,19 @@ const jobRuns = ref<JobRunItem[]>([]);
 const selectedForMigrate = ref<string[]>([]);
 const busy = ref(false);
 
+function jobStatusLabel(status: string): string {
+  if (status === "all") return "全部";
+  if (status === "unknown") return "待核对";
+  if (status === "dead") return "发送失败";
+  if (status === "partial") return "部分完成";
+  if (status === "retry") return "等待重试";
+  if (status === "pending") return "排队中";
+  if (status === "sent") return "已发送";
+  if (status === "cancelled") return "已取消";
+  if (status === "leased") return "发送中";
+  return status;
+}
+
 async function load(): Promise<void> {
   try {
     const qs = statusFilter.value !== "all" ? `?status=${statusFilter.value}` : "";
@@ -142,7 +155,7 @@ onMounted(() => {
     <header class="card-header">
       <div>
         <h2 class="title">任务记录</h2>
-        <p class="subtitle">Outbox 多目标状态、unknown 人工核销、旧 Bot 待发任务迁移与 Cron 心跳</p>
+        <p class="subtitle">查看消息派发状态、人工核对发送结果、迁移旧机器人待发任务与定时调度记录</p>
       </div>
       <div class="actions-row">
         <button
@@ -174,7 +187,7 @@ onMounted(() => {
             load();
           "
         >
-          {{ st === "all" ? "全部" : st }}
+          {{ jobStatusLabel(st) }}
         </button>
       </div>
 
@@ -184,10 +197,10 @@ onMounted(() => {
           <thead>
             <tr>
               <th>选</th>
-              <th>任务 / 服务 / Bot</th>
-              <th>状态 / 尝试</th>
-              <th>多目标明细</th>
-              <th>人工操作</th>
+              <th>任务 / 归属应用 / 机器人</th>
+              <th>状态 / 尝试次数</th>
+              <th>目标投递明细</th>
+              <th>人工处理</th>
             </tr>
           </thead>
           <tbody>
@@ -217,7 +230,7 @@ onMounted(() => {
                           : 'badge-muted'
                   "
                 >
-                  {{ j.status }}
+                  {{ jobStatusLabel(j.status) }}
                 </span>
                 <div class="notice">{{ j.attempts }}/{{ j.maxAttempts }}</div>
                 <div v-if="j.lastError" class="notice">{{ j.lastError }}</div>
@@ -266,8 +279,8 @@ onMounted(() => {
     </section>
 
     <section class="card stack">
-      <h3 class="section-title">近期 Cron 心跳记录</h3>
-      <p v-if="jobRuns.length === 0" class="notice">暂无 Cron 运行记录。</p>
+      <h3 class="section-title">近期定时调度记录</h3>
+      <p v-if="jobRuns.length === 0" class="notice">暂无定时调度运行记录。</p>
       <div v-else class="table-wrap">
         <table class="data-table">
           <thead>
@@ -275,7 +288,7 @@ onMounted(() => {
               <th>开始时间 (UTC)</th>
               <th>类型</th>
               <th>状态</th>
-              <th>已发 / 重试 / unknown / 死信</th>
+              <th>已发 / 重试 / 待核对 / 失败</th>
               <th>备注</th>
             </tr>
           </thead>

@@ -282,6 +282,20 @@ export async function consumeCallbackToken(
   return (res.meta.changes ?? 0) > 0;
 }
 
+/**
+ * Release a previously consumed single-use token when downstream delivery fails or times out,
+ * allowing the user to click again without permanently losing the button.
+ */
+export async function releaseCallbackToken(
+  db: D1Database,
+  token: string,
+): Promise<void> {
+  await db
+    .prepare(`UPDATE callback_tokens SET consumed_at = NULL WHERE token = ?`)
+    .bind(token)
+    .run();
+}
+
 export async function cleanupExpiredCallbackTokens(params: {
   db: D1Database;
   graceDays?: number;

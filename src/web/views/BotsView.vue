@@ -26,6 +26,12 @@ interface PrecheckData {
   currentBot: BotSummary | null;
   pendingJobsOnCurrentBot: number;
   unknownJobsOnCurrentBot: number;
+  affectedPrivateTopicRoutes?: Array<{
+    id: string;
+    routeKey: string;
+    serviceKey: string;
+    targetTopicId: string;
+  }>;
   checks: PrecheckItem[];
 }
 
@@ -46,6 +52,24 @@ const formRole = ref<BotRole>("primary");
 const formToken = ref("");
 const formActivate = ref(true);
 const busy = ref(false);
+
+function openAddBotModal(): void {
+  const hasPrimary = bots.value.some((b) => b.botKey === "main");
+  formRole.value = hasPrimary ? "backup" : "primary";
+  formBotKey.value = hasPrimary ? `backup${bots.value.length > 1 ? bots.value.length : ""}` : "main";
+  formDisplayName.value = hasPrimary ? "备用机器人" : "主用机器人";
+  formToken.value = "";
+  formActivate.value = !hasPrimary;
+  showAddModal.value = true;
+}
+
+function onRoleChange(): void {
+  if (formRole.value === "primary" && !bots.value.some((b) => b.botKey === "main")) {
+    formBotKey.value = "main";
+  } else if (formRole.value === "backup" && !bots.value.some((b) => b.botKey === "backup")) {
+    formBotKey.value = "backup";
+  }
+}
 
 function botStatusLabel(status: string): string {
   if (status === "active") return "主用生效";
@@ -190,10 +214,10 @@ onMounted(() => {
     <header class="card-header">
       <div>
         <h2 class="title">机器人</h2>
-        <p class="subtitle">多机器人 AES-GCM 凭据管理、Webhook 探测与全局手动切换（NB-D18）</p>
+        <p class="subtitle">管理主备 Telegram 机器人、连接探测与全局手动切换</p>
       </div>
       <div class="actions-row">
-        <button class="button" type="button" @click="showAddModal = true">
+        <button class="button" type="button" @click="openAddBotModal">
           + 登记机器人
         </button>
       </div>
@@ -302,38 +326,45 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- Add Bot Modal -->
+    <!-- Add Bot Modal (UX-03 simplified) -->
     <div v-if="showAddModal" class="modal-backdrop" @click.self="showAddModal = false">
       <div class="modal-dialog stack">
         <h3 class="section-title">登记机器人</h3>
+        <p class="notice">
+          只需填写从 <code>@BotFather</code> 获取的 Bot Token 与易读名称，其余参数已自动填好。
+        </p>
         <form class="stack" @submit.prevent="addBot">
-          <div class="form-grid">
-            <label class="field">
-              <span>机器人标识（Bot Key）</span>
-              <input v-model="formBotKey" required placeholder="例如 main 或 backup（2–32 位小写字母/数字）" />
-              <span class="notice">用于生成独立 Webhook 接入路径（/telegram/webhook/&lt;Bot Key&gt;），避免暴露 Token。</span>
-            </label>
-            <label class="field">
-              <span>节点名称</span>
-              <input v-model="formDisplayName" required placeholder="例如 NexBot 主用网关" />
-            </label>
-          </div>
           <label class="field">
-            <span>节点角色</span>
-            <select v-model="formRole">
-              <option value="primary">主用节点（Primary）</option>
-              <option value="backup">备用节点（Backup）</option>
-              <option value="other">扩展节点（Other）</option>
-            </select>
+            <span>机器人名称</span>
+            <input v-model="formDisplayName" required placeholder="例如 主用机器人 或 备用机器人" />
           </label>
           <label class="field">
-            <span>Telegram Bot Token（AES-GCM 加密落盘，绝不回显明文）</span>
+            <span>Telegram Bot Token（加密存储，不会回显明文）</span>
             <input v-model="formToken" type="password" required placeholder="123456789:AA..." />
           </label>
           <label class="checkbox-row">
             <input v-model="formActivate" type="checkbox" />
             <span>登记后立即设为主用机器人</span>
           </label>
+
+          <details class="advanced-details">
+            <summary>高级参数（机器人角色与 Webhook 路径标识，默认已自动填好）</summary>
+            <div class="form-grid">
+              <label class="field">
+                <span>节点角色</span>
+                <select v-model="formRole" @change="onRoleChange">
+                  <option value="primary">主用节点（Primary）</option>
+                  <option value="backup">备用节点（Backup）</option>
+                  <option value="other">扩展节点（Other）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Webhook 路径标识（Bot Key）</span>
+                <input v-model="formBotKey" required placeholder="例如 main 或 backup" />
+              </label>
+            </div>
+          </details>
+
           <div class="actions-row">
             <button class="button" type="submit" :disabled="busy">确认登记</button>
             <button class="button button-ghost" type="button" @click="showAddModal = false">
@@ -373,6 +404,21 @@ onMounted(() => {
               <strong>{{ c.label }}</strong>
             </div>
             <p class="notice">{{ c.detail }}</p>
+          </div>
+        </div>
+
+        <div
+          v-if="precheckData.affectedPrivateTopicRoutes && precheckData.affectedPrivateTopicRoutes.length > 0"
+          class="warn-box stack"
+          style="gap: 0.25rem"
+        >
+          <strong>切换后需重新绑定以下私聊话题消息去向：</strong>
+          <div
+            v-for="item in precheckData.affectedPrivateTopicRoutes"
+            :key="item.id"
+            class="notice"
+          >
+            <code>{{ item.routeKey }}</code>（原话题 #{{ item.targetTopicId }}，切换时将自动清空以防投递到失效话题）
           </div>
         </div>
 

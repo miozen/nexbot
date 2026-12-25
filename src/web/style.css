@@ -686,3 +686,76 @@ code {
     align-items: flex-start;
   }
 }
+
+/* UX-03: Scenario cards, onboarding checklist & collapsible advanced details */
+.scenario-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.7rem;
+}
+
+.scenario-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
+  text-align: left;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.scenario-card:hover {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.scenario-card.active {
+  border-color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.scenario-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.scenario-desc {
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.advanced-details {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.55rem 0.75rem;
+  background: var(--surface-subtle);
+}
+
+.advanced-details summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+}
+
+.advanced-details[open] summary {
+  margin-bottom: 0.65rem;
+  color: var(--text);
+}
+
+.rule-preview {
+  padding: 0.65rem 0.85rem;
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  font-size: 0.83rem;
+  line-height: 1.5;
+}

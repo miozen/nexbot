@@ -14,6 +14,8 @@ interface ChatRow {
   bot_can_pin: number;
   is_active: number;
   last_seen_at: string;
+  source?: "business" | "visitor_contact";
+  visitor_display_name?: string | null;
 }
 
 const emit = defineEmits<{
@@ -21,18 +23,44 @@ const emit = defineEmits<{
 }>();
 
 const chats = ref<ChatRow[]>([]);
-const activeTab = ref<"all" | "private_topic" | "group" | "channel">("all");
+const activeTab = ref<"all" | "private_topic" | "group" | "channel" | "visitor_contact">("all");
 const newTopicName = ref("");
 const manualChatId = ref("");
 const manualTitle = ref("");
 const manualType = ref<"channel" | "supergroup" | "group">("channel");
 const busy = ref(false);
 
+// Edit modal state
+const editingChat = ref<ChatRow | null>(null);
+const editTitle = ref("");
+const editTopicTitle = ref("");
+
+function chatTypeLabel(chatType: string): string {
+  if (chatType === "private_topic") return "私聊话题";
+  if (chatType === "supergroup") return "超级群";
+  if (chatType === "group") return "普通群";
+  if (chatType === "channel") return "频道";
+  if (chatType === "private") return "私聊";
+  return chatType;
+}
+
+const visitorCount = computed(
+  () => chats.value.filter((c) => c.source === "visitor_contact").length,
+);
+
 const filteredChats = computed(() => {
   if (activeTab.value === "all") return chats.value;
+  if (activeTab.value === "visitor_contact") {
+    return chats.value.filter((c) => c.source === "visitor_contact");
+  }
   if (activeTab.value === "group") {
     return chats.value.filter(
       (c) => c.chat_type === "group" || c.chat_type === "supergroup",
+    );
+  }
+  if (activeTab.value === "private_topic") {
+    return chats.value.filter(
+      (c) => c.chat_type === "private_topic" && c.source !== "visitor_contact",
     );
   }
   return chats.value.filter((c) => c.chat_type === activeTab.value);
@@ -43,7 +71,7 @@ async function load(): Promise<void> {
     const res = await apiRequest<{ chats: ChatRow[] }>("/api/v1/chats");
     chats.value = res.chats;
   } catch (err) {
-    emit("notify", "err", err instanceof Error ? err.message : "加载会话目标失败");
+    emit("notify", "err", err instanceof Error ? err.message : "加载收发位置失败");
   }
 }
 
@@ -79,7 +107,7 @@ async function registerManualChat(): Promise<void> {
     });
     manualChatId.value = "";
     manualTitle.value = "";
-    emit("notify", "ok", "已登记会话目标。");
+    emit("notify", "ok", "已登记收发位置。");
     await load();
   } catch (err) {
     emit("notify", "err", err instanceof Error ? err.message : "登记失败");
@@ -88,10 +116,37 @@ async function registerManualChat(): Promise<void> {
   }
 }
 
+function openEditModal(chat: ChatRow): void {
+  editingChat.value = chat;
+  editTitle.value = chat.title || "";
+  editTopicTitle.value = chat.topic_title || "";
+}
+
+async function saveEdit(): Promise<void> {
+  if (!editingChat.value) return;
+  busy.value = true;
+  try {
+    await apiRequest(`/api/v1/chats/${editingChat.value.id}`, {
+      method: "PATCH",
+      body: {
+        title: editTitle.value,
+        topicTitle: editTopicTitle.value,
+      },
+    });
+    editingChat.value = null;
+    emit("notify", "ok", "已更新收发位置名称。");
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "更新失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function removeChat(id: string): Promise<void> {
   try {
     await apiRequest(`/api/v1/chats/${id}`, { method: "DELETE" });
-    emit("notify", "ok", "已移除会话记录。");
+    emit("notify", "ok", "已移除该收发位置。");
     await load();
   } catch (err) {
     emit("notify", "err", err instanceof Error ? err.message : "删除失败");
@@ -107,8 +162,8 @@ onMounted(() => {
   <div class="stack">
     <header class="card-header">
       <div>
-        <h2 class="title">会话与话题</h2>
-        <p class="subtitle">管理私聊业务话题、群组/超级群与频道目标</p>
+        <h2 class="title">收发位置</h2>
+        <p class="subtitle">管理机器人可收发消息的私聊话题、群组与频道，并在新建或改名话题时自动记录</p>
       </div>
       <button class="button button-ghost" type="button" @click="load">刷新</button>
     </header>
@@ -137,7 +192,7 @@ onMounted(() => {
           <input
             v-model="manualTitle"
             style="flex: 1; padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text)"
-            placeholder="名称"
+            placeholder="显示名称（方便后续辨认）"
           />
           <select
             v-model="manualType"
@@ -158,7 +213,7 @@ onMounted(() => {
           全部 ({{ chats.length }})
         </button>
         <button class="tab" :class="{ active: activeTab === 'private_topic' }" type="button" @click="activeTab = 'private_topic'">
-          私聊话题
+          业务私聊话题
         </button>
         <button class="tab" :class="{ active: activeTab === 'group' }" type="button" @click="activeTab = 'group'">
           群组 / 超级群
@@ -166,24 +221,50 @@ onMounted(() => {
         <button class="tab" :class="{ active: activeTab === 'channel' }" type="button" @click="activeTab = 'channel'">
           频道
         </button>
+        <button
+          v-if="visitorCount > 0"
+          class="tab"
+          :class="{ active: activeTab === 'visitor_contact' }"
+          type="button"
+          @click="activeTab = 'visitor_contact'"
+        >
+          访客私信话题 ({{ visitorCount }})
+        </button>
       </div>
 
-      <p v-if="filteredChats.length === 0" class="notice">暂无会话记录。</p>
+      <p v-if="filteredChats.length === 0" class="notice">暂无收发位置记录。</p>
       <div v-else class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
-              <th>类型</th>
-              <th>标题 / 话题</th>
-              <th>Chat ID / Topic ID</th>
-              <th>权限</th>
+              <th>类型与来源</th>
+              <th>名称 / 话题</th>
+              <th>位置编号</th>
+              <th>发送权限</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="c in filteredChats" :key="c.id">
-              <td><span class="badge badge-muted">{{ c.chat_type }}</span></td>
-              <td>{{ c.topic_title || c.title || "-" }}</td>
+              <td>
+                <div class="row" style="gap: 0.35rem; flex-wrap: wrap">
+                  <span class="badge badge-muted">{{ chatTypeLabel(c.chat_type) }}</span>
+                  <span
+                    v-if="c.source === 'visitor_contact'"
+                    class="badge badge-warn"
+                  >
+                    访客私信
+                  </span>
+                  <span v-else class="badge badge-ok">业务位置</span>
+                </div>
+              </td>
+              <td>
+                <strong>{{ c.topic_title || c.title || "未命名位置" }}</strong>
+                <div v-if="c.topic_title && c.title" class="notice">{{ c.title }}</div>
+                <div v-if="c.source === 'visitor_contact' && c.visitor_display_name" class="notice">
+                  访客：{{ c.visitor_display_name }}
+                </div>
+              </td>
               <td>
                 <code>{{ c.chat_id }}</code>
                 <span v-if="c.topic_id"> / <code>#{{ c.topic_id }}</code></span>
@@ -194,14 +275,45 @@ onMounted(() => {
                 </span>
               </td>
               <td>
-                <button class="button button-danger button-sm" type="button" @click="removeChat(c.id)">
-                  删除
-                </button>
+                <div class="actions-row">
+                  <button class="button button-ghost button-sm" type="button" @click="openEditModal(c)">
+                    编辑名称
+                  </button>
+                  <button class="button button-danger button-sm" type="button" @click="removeChat(c.id)">
+                    删除
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
+
+    <div v-if="editingChat" class="modal-backdrop" @click.self="editingChat = null">
+      <div class="modal-dialog stack">
+        <h3 class="section-title">编辑收发位置名称</h3>
+        <p class="notice">
+          位置编号：<code>{{ editingChat.chat_id }}</code>
+          <span v-if="editingChat.topic_id"> / <code>#{{ editingChat.topic_id }}</code></span>
+        </p>
+        <form class="stack" @submit.prevent="saveEdit">
+          <label class="field">
+            <span>会话 / 群组 / 频道名称</span>
+            <input v-model="editTitle" placeholder="例如 合租交流群 或 管理员私聊" />
+          </label>
+          <label v-if="editingChat.topic_id" class="field">
+            <span>话题名称</span>
+            <input v-model="editTopicTitle" placeholder="例如 NexBridge 暂存区" />
+          </label>
+          <div class="actions-row">
+            <button class="button" type="submit" :disabled="busy">保存修改</button>
+            <button class="button button-ghost" type="button" @click="editingChat = null">
+              取消
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
   </div>
 </template>

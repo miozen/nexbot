@@ -4,6 +4,10 @@ import {
   timingSafeEqualStrings,
 } from "../../domain/auth/crypto";
 import { evaluateSchemaCompatibility } from "../../domain/system/schema";
+import {
+  getCatalogForService,
+  matchCatalogTemplate,
+} from "../../shared/appCatalog";
 import type { BotRole, BotStatus } from "../../shared/api";
 import { prepareAuditStatement } from "../db/audit";
 import {
@@ -31,6 +35,7 @@ import {
 import {
   createRoute,
   upsertChatTarget,
+  validateRouteConfiguration,
   type ChatTargetType,
   type RouteAccessPolicy,
   type RouteDirection,
@@ -422,6 +427,8 @@ export function registerAdminRoutes(
       jobCounts,
       lastCron,
       recentAudits,
+      businessChatsCnt,
+      enabledRoutesCnt,
     ] = await Promise.all([
       getActiveBot(auth.db),
       readInstallationState(auth.db),
@@ -458,6 +465,20 @@ export function registerAdminRoutes(
            FROM audit_events ORDER BY created_at DESC LIMIT 10`,
         )
         .all<Record<string, unknown>>(),
+      auth.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM chat_targets ct
+           LEFT JOIN private_contacts pc
+             ON pc.bot_id = ct.bot_id
+            AND ct.topic_id IS NOT NULL
+            AND pc.admin_topic_id = ct.topic_id
+           WHERE pc.id IS NULL`,
+        )
+        .first<{ cnt: number }>(),
+      auth.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM routes WHERE is_enabled = 1`)
+        .first<{ cnt: number }>(),
     ]);
 
     return c.json(
@@ -469,6 +490,13 @@ export function registerAdminRoutes(
             automationPaused: installRes.installation?.automationPaused ?? false,
             contactEnabled: settings.contactEnabled,
             adminBound: Boolean(installRes.installation?.adminTgUserId),
+          },
+          setup: {
+            hasActiveBot: Boolean(activeBot),
+            webhookVerified: Boolean(activeBot?.webhookUrl),
+            adminBound: Boolean(installRes.installation?.adminTgUserId),
+            businessChatCount: businessChatsCnt?.cnt ?? 0,
+            enabledRouteCount: enabledRoutesCnt?.cnt ?? 0,
           },
           kpi: {
             inboundToday: inboundToday?.cnt ?? 0,
@@ -745,15 +773,22 @@ export function registerAdminRoutes(
     if (!auth.ok) return auth.response;
 
     const chatType = c.req.query("chatType")?.trim();
+    const baseQuery = `SELECT
+         ct.*,
+         CASE WHEN pc.id IS NOT NULL THEN 'visitor_contact' ELSE 'business' END AS source,
+         pc.visitor_display_name AS visitor_display_name
+       FROM chat_targets ct
+       LEFT JOIN private_contacts pc
+         ON pc.bot_id = ct.bot_id
+        AND ct.topic_id IS NOT NULL
+        AND pc.admin_topic_id = ct.topic_id`;
     const rows = chatType
       ? await auth.db
-          .prepare(
-            `SELECT * FROM chat_targets WHERE chat_type = ? ORDER BY last_seen_at DESC LIMIT 200`,
-          )
+          .prepare(`${baseQuery} WHERE ct.chat_type = ? ORDER BY ct.last_seen_at DESC LIMIT 200`)
           .bind(chatType)
           .all<Record<string, unknown>>()
       : await auth.db
-          .prepare(`SELECT * FROM chat_targets ORDER BY last_seen_at DESC LIMIT 200`)
+          .prepare(`${baseQuery} ORDER BY ct.last_seen_at DESC LIMIT 200`)
           .all<Record<string, unknown>>();
 
     return c.json(successEnvelope({ chats: rows.results }, requestId), 200);
@@ -862,14 +897,117 @@ export function registerAdminRoutes(
     return c.json(successEnvelope({ chat: saved }, requestId), 201);
   });
 
+  app.patch("/api/v1/chats/:id", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c, { requireWritable: true });
+    if (!auth.ok) return auth.response;
+
+    const chatIdParam = c.req.param("id");
+    const existing = await auth.db
+      .prepare(`SELECT id, title, topic_title FROM chat_targets WHERE id = ? LIMIT 1`)
+      .bind(chatIdParam)
+      .first<{ id: string; title: string; topic_title: string }>();
+
+    if (!existing) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "收发位置不存在。", requestId);
+    }
+
+    let body: { title?: string; topicTitle?: string };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的 JSON 请求体。", requestId);
+    }
+
+    const nextTitle =
+      body.title !== undefined ? body.title.trim().slice(0, 128) : existing.title;
+    const nextTopicTitle =
+      body.topicTitle !== undefined
+        ? body.topicTitle.trim().slice(0, 128)
+        : existing.topic_title;
+    const nowIso = new Date().toISOString();
+
+    await auth.db.batch([
+      auth.db
+        .prepare(
+          `UPDATE chat_targets
+           SET title = ?, topic_title = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(nextTitle, nextTopicTitle, nowIso, chatIdParam),
+      prepareAuditStatement(auth.db, {
+        actor: "owner",
+        action: "chat.update",
+        entityType: "chat_target",
+        entityId: chatIdParam,
+        summary: `更新收发位置名称：${nextTopicTitle || nextTitle || chatIdParam}`,
+        requestId,
+        createdAt: nowIso,
+      }),
+    ]);
+
+    return c.json(
+      successEnvelope({ updated: true, title: nextTitle, topicTitle: nextTopicTitle }, requestId),
+      200,
+    );
+  });
+
   app.delete("/api/v1/chats/:id", async (c) => {
     const requestId = c.get("requestId");
     const auth = await requireAdminAuth(c, { requireWritable: true });
     if (!auth.ok) return auth.response;
 
+    const chatIdParam = c.req.param("id");
+    const chatRow = await auth.db
+      .prepare(`SELECT id, chat_id, topic_id FROM chat_targets WHERE id = ? LIMIT 1`)
+      .bind(chatIdParam)
+      .first<{ id: string; chat_id: string; topic_id: string | null }>();
+
+    if (!chatRow) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "收发位置不存在。", requestId);
+    }
+
+    // UX-01 Defect #5: Block deleting a chat target still referenced by any route
+    const refs = chatRow.topic_id
+      ? await auth.db
+          .prepare(
+            `SELECT id, route_key, service_key FROM routes
+             WHERE target_chat_id = ? AND target_topic_id = ?`,
+          )
+          .bind(chatRow.chat_id, chatRow.topic_id)
+          .all<{ id: string; route_key: string; service_key: string }>()
+      : await auth.db
+          .prepare(
+            `SELECT id, route_key, service_key FROM routes
+             WHERE target_chat_id = ?`,
+          )
+          .bind(chatRow.chat_id)
+          .all<{ id: string; route_key: string; service_key: string }>();
+
+    if (refs.results.length > 0) {
+      const refList = refs.results.map((r) => r.route_key).join("、");
+      return c.json(
+        {
+          ok: false,
+          error: {
+            code: "CONFLICT",
+            message: `该收发位置正被以下消息去向引用，请先解绑后再删除：${refList}`,
+            retryable: false,
+            requestId,
+            referencingRoutes: refs.results.map((r) => ({
+              id: r.id,
+              routeKey: r.route_key,
+              serviceKey: r.service_key,
+            })),
+          },
+        },
+        409,
+      );
+    }
+
     await auth.db
       .prepare(`DELETE FROM chat_targets WHERE id = ?`)
-      .bind(c.req.param("id"))
+      .bind(chatIdParam)
       .run();
     return c.json(successEnvelope({ deleted: true }, requestId), 200);
   });
@@ -883,42 +1021,94 @@ export function registerAdminRoutes(
     const auth = await requireAdminAuth(c);
     if (!auth.ok) return auth.response;
 
-    const rows = await auth.db
-      .prepare(
-        `SELECT id, service_key, display_name, kind, binding_name, endpoint_url,
-                allowed_actions_json, allowed_route_keys_json, is_enabled, created_at, updated_at
-         FROM services ORDER BY created_at ASC`,
-      )
-      .all<{
-        id: string;
-        service_key: string;
-        display_name: string;
-        kind: ServiceKind;
-        binding_name: string | null;
-        endpoint_url: string | null;
-        allowed_actions_json: string;
-        allowed_route_keys_json: string;
-        is_enabled: number;
-        created_at: string;
-        updated_at: string;
-      }>();
+    const [rows, routeRows] = await Promise.all([
+      auth.db
+        .prepare(
+          `SELECT id, service_key, display_name, kind, binding_name, endpoint_url,
+                  allowed_actions_json, allowed_route_keys_json, is_enabled, created_at, updated_at
+           FROM services ORDER BY created_at ASC`,
+        )
+        .all<{
+          id: string;
+          service_key: string;
+          display_name: string;
+          kind: ServiceKind;
+          binding_name: string | null;
+          endpoint_url: string | null;
+          allowed_actions_json: string;
+          allowed_route_keys_json: string;
+          is_enabled: number;
+          created_at: string;
+          updated_at: string;
+        }>(),
+      auth.db
+        .prepare(
+          `SELECT service_key, route_key, target_chat_id, is_enabled FROM routes`,
+        )
+        .all<{
+          service_key: string;
+          route_key: string;
+          target_chat_id: string | null;
+          is_enabled: number;
+        }>(),
+    ]);
+
+    const routesByService = new Map<
+      string,
+      Array<{ route_key: string; target_chat_id: string | null; is_enabled: number }>
+    >();
+    for (const rt of routeRows.results) {
+      const list = routesByService.get(rt.service_key) ?? [];
+      list.push(rt);
+      routesByService.set(rt.service_key, list);
+    }
 
     return c.json(
       successEnvelope(
         {
-          services: rows.results.map((r) => ({
-            id: r.id,
-            serviceKey: r.service_key,
-            displayName: r.display_name,
-            kind: r.kind,
-            bindingName: r.binding_name,
-            endpointUrl: r.endpoint_url,
-            allowedActions: JSON.parse(r.allowed_actions_json) as string[],
-            allowedRouteKeys: JSON.parse(r.allowed_route_keys_json) as string[],
-            isEnabled: r.is_enabled === 1,
-            createdAt: r.created_at,
-            updatedAt: r.updated_at,
-          })),
+          services: rows.results.map((r) => {
+            const svcRoutes = routesByService.get(r.service_key) ?? [];
+            const catalog = getCatalogForService(r.service_key);
+            const requiredSlots = catalog.filter((t) => t.required && !t.repeatable);
+            const missingRequired = requiredSlots.filter(
+              (slot) =>
+                !svcRoutes.some(
+                  (rt) =>
+                    rt.route_key === slot.routeKey &&
+                    rt.is_enabled === 1 &&
+                    Boolean(rt.target_chat_id),
+                ),
+            ).length;
+            const boundCount = svcRoutes.filter(
+              (rt) => rt.is_enabled === 1 && Boolean(rt.target_chat_id),
+            ).length;
+            const status =
+              r.is_enabled !== 1
+                ? "disabled"
+                : missingRequired > 0 || (requiredSlots.length === 0 && boundCount === 0)
+                  ? "incomplete"
+                  : "ready";
+
+            return {
+              id: r.id,
+              serviceKey: r.service_key,
+              displayName: r.display_name,
+              kind: r.kind,
+              bindingName: r.binding_name,
+              endpointUrl: r.endpoint_url,
+              allowedActions: JSON.parse(r.allowed_actions_json) as string[],
+              allowedRouteKeys: JSON.parse(r.allowed_route_keys_json) as string[],
+              isEnabled: r.is_enabled === 1,
+              bindingSummary: {
+                boundCount,
+                requiredCount: requiredSlots.length,
+                missingRequired,
+                status,
+              },
+              createdAt: r.created_at,
+              updatedAt: r.updated_at,
+            };
+          }),
         },
         requestId,
       ),
@@ -1088,6 +1278,415 @@ export function registerAdminRoutes(
   });
 
   // =========================================================================
+  // 4.5 应用用途绑定 (/api/v1/apps/:serviceKey/bindings*)
+  // =========================================================================
+
+  app.get("/api/v1/apps/:serviceKey/bindings", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c);
+    if (!auth.ok) return auth.response;
+
+    const serviceKey = c.req.param("serviceKey");
+    const svc = await getServiceByKey(auth.db, serviceKey);
+    if (!svc) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "应用不存在。", requestId);
+    }
+
+    const rows = await auth.db
+      .prepare(
+        `SELECT * FROM routes WHERE service_key = ? ORDER BY priority ASC, created_at ASC`,
+      )
+      .bind(serviceKey)
+      .all<{
+        id: string;
+        route_key: string;
+        service_key: string;
+        direction: RouteDirection;
+        target_chat_id: string | null;
+        target_topic_id: string | null;
+        command_patterns_json: string;
+        access_policy: RouteAccessPolicy;
+        allowlist_tg_ids_json: string;
+        priority: number;
+        is_enabled: number;
+        created_at: string;
+        updated_at: string;
+      }>();
+
+    const templates = getCatalogForService(serviceKey);
+    const hasCallbackChannel =
+      svc.kind === "builtin" ||
+      Boolean(svc.endpointUrl?.trim()) ||
+      Boolean(svc.bindingName?.trim());
+
+    const bindings = rows.results.map((r) => {
+      const tpl = matchCatalogTemplate(serviceKey, r.route_key);
+      const hasLocation = Boolean(r.target_chat_id);
+      const callbackReady = tpl?.requiresCallbackEndpoint ? hasCallbackChannel : true;
+      return {
+        id: r.id,
+        routeKey: r.route_key,
+        serviceKey: r.service_key,
+        direction: r.direction,
+        targetChatId: r.target_chat_id,
+        targetTopicId: r.target_topic_id,
+        commandPatterns: JSON.parse(r.command_patterns_json) as string[],
+        accessPolicy: r.access_policy,
+        allowlistTgIds: JSON.parse(r.allowlist_tg_ids_json) as string[],
+        priority: r.priority,
+        isEnabled: r.is_enabled === 1,
+        matchedTemplateKey: tpl?.routeKey ?? null,
+        isCustom: !tpl,
+        ready: r.is_enabled === 1 && hasLocation && callbackReady,
+        callbackMissing: Boolean(tpl?.requiresCallbackEndpoint && !hasCallbackChannel),
+      };
+    });
+
+    const requiredSlots = templates.filter((t) => t.required && !t.repeatable);
+    const missingRequired = requiredSlots.filter(
+      (slot) => !bindings.some((b) => b.routeKey === slot.routeKey && b.ready),
+    ).length;
+
+    return c.json(
+      successEnvelope(
+        {
+          service: {
+            serviceKey: svc.serviceKey,
+            displayName: svc.displayName,
+            kind: svc.kind,
+            endpointUrl: svc.endpointUrl,
+            bindingName: svc.bindingName,
+            isEnabled: svc.isEnabled,
+            allowedRouteKeys: svc.allowedRouteKeys,
+            hasCallbackChannel,
+          },
+          templates,
+          bindings,
+          summary: {
+            boundCount: bindings.filter((b) => b.ready).length,
+            requiredCount: requiredSlots.length,
+            missingRequired,
+            status: !svc.isEnabled
+              ? "disabled"
+              : missingRequired > 0
+                ? "incomplete"
+                : "ready",
+          },
+        },
+        requestId,
+      ),
+      200,
+    );
+  });
+
+  app.put("/api/v1/apps/:serviceKey/bindings/:routeKey", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c, { requireWritable: true });
+    if (!auth.ok) return auth.response;
+
+    const serviceKey = c.req.param("serviceKey");
+    const routeKey = decodeURIComponent(c.req.param("routeKey")).trim();
+    const svc = await getServiceByKey(auth.db, serviceKey);
+    if (!svc) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "应用不存在。", requestId);
+    }
+
+    let body: {
+      targetChatId?: string | null;
+      targetTopicId?: string | null;
+      direction?: RouteDirection;
+      accessPolicy?: RouteAccessPolicy;
+      commandPatterns?: string[];
+      allowlistTgIds?: string[];
+      priority?: number;
+      isEnabled?: boolean;
+    };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的 JSON 请求体。", requestId);
+    }
+
+    const existingRoute = await auth.db
+      .prepare(`SELECT * FROM routes WHERE route_key = ? LIMIT 1`)
+      .bind(routeKey)
+      .first<Record<string, unknown>>();
+
+    if (existingRoute && String(existingRoute.service_key) !== serviceKey) {
+      return jsonErrorResponse(
+        c,
+        409,
+        "CONFLICT",
+        `用途标识 ${routeKey} 已被其他应用（${String(existingRoute.service_key)}）绑定，不能重复占用。`,
+        requestId,
+      );
+    }
+
+    const tpl = matchCatalogTemplate(serviceKey, routeKey);
+    const nextDirection: RouteDirection =
+      body.direction ??
+      (existingRoute?.direction as RouteDirection | undefined) ??
+      tpl?.direction ??
+      "outbound";
+    const nextPolicy: RouteAccessPolicy =
+      body.accessPolicy ??
+      (existingRoute?.access_policy as RouteAccessPolicy | undefined) ??
+      tpl?.defaultAccessPolicy ??
+      "admin_only";
+    const nextTargetChatId =
+      body.targetChatId !== undefined
+        ? body.targetChatId?.trim() || null
+        : ((existingRoute?.target_chat_id as string | null | undefined) ?? null);
+    const nextTargetTopicId =
+      body.targetTopicId !== undefined
+        ? body.targetTopicId?.trim() || null
+        : ((existingRoute?.target_topic_id as string | null | undefined) ?? null);
+    const nextCommands =
+      body.commandPatterns !== undefined
+        ? body.commandPatterns
+            .map((p) => p.trim().toLowerCase().replace(/^\//, ""))
+            .filter(Boolean)
+        : existingRoute
+          ? (JSON.parse(String(existingRoute.command_patterns_json ?? "[]")) as string[])
+          : (tpl?.defaultCommands ?? []);
+    const nextAllowlist =
+      body.allowlistTgIds !== undefined
+        ? body.allowlistTgIds.map((x) => x.trim()).filter(Boolean)
+        : existingRoute
+          ? (JSON.parse(String(existingRoute.allowlist_tg_ids_json ?? "[]")) as string[])
+          : [];
+    const nextPriority =
+      body.priority ?? (existingRoute ? Number(existingRoute.priority) : 100);
+    const nextEnabled =
+      body.isEnabled !== undefined
+        ? body.isEnabled
+        : existingRoute
+          ? Number(existingRoute.is_enabled) === 1
+          : true;
+
+    const validation = await validateRouteConfiguration({
+      db: auth.db,
+      serviceKey,
+      direction: nextDirection,
+      targetChatId: nextTargetChatId,
+      commandPatterns: nextCommands,
+    });
+    if (!validation.ok) {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", validation.message, requestId);
+    }
+
+    const nowIso = new Date().toISOString();
+    let routeId: string;
+    if (existingRoute) {
+      routeId = String(existingRoute.id);
+      await auth.db
+        .prepare(
+          `UPDATE routes
+           SET direction = ?,
+               target_chat_id = ?,
+               target_topic_id = ?,
+               command_patterns_json = ?,
+               access_policy = ?,
+               allowlist_tg_ids_json = ?,
+               priority = ?,
+               is_enabled = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          nextDirection,
+          nextTargetChatId,
+          nextTargetTopicId,
+          JSON.stringify(nextCommands),
+          nextPolicy,
+          JSON.stringify(nextAllowlist),
+          nextPriority,
+          nextEnabled ? 1 : 0,
+          nowIso,
+          routeId,
+        )
+        .run();
+    } else {
+      const created = await createRoute({
+        db: auth.db,
+        routeKey,
+        serviceKey,
+        direction: nextDirection,
+        targetChatId: nextTargetChatId,
+        targetTopicId: nextTargetTopicId,
+        commandPatterns: nextCommands,
+        accessPolicy: nextPolicy,
+        allowlistTgIds: nextAllowlist,
+        priority: nextPriority,
+        requestId,
+      });
+      routeId = created.id;
+    }
+
+    // Automatically add routeKey to service.allowedRouteKeys if not covered
+    const isCovered = svc.allowedRouteKeys.some((pattern) => {
+      if (pattern === "*" || pattern === routeKey) return true;
+      if (pattern.endsWith("*")) {
+        return routeKey.startsWith(pattern.slice(0, -1));
+      }
+      return false;
+    });
+    let addedToAllowedRouteKeys = false;
+    if (!isCovered) {
+      const nextAllowed = [...svc.allowedRouteKeys, routeKey];
+      await auth.db
+        .prepare(
+          `UPDATE services SET allowed_route_keys_json = ?, updated_at = ? WHERE service_key = ?`,
+        )
+        .bind(JSON.stringify(nextAllowed), nowIso, serviceKey)
+        .run();
+      addedToAllowedRouteKeys = true;
+    }
+
+    return c.json(
+      successEnvelope(
+        {
+          id: routeId,
+          routeKey,
+          serviceKey,
+          addedToAllowedRouteKeys,
+        },
+        requestId,
+      ),
+      200,
+    );
+  });
+
+  app.delete("/api/v1/apps/:serviceKey/bindings/:routeKey", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c, { requireWritable: true });
+    if (!auth.ok) return auth.response;
+
+    const serviceKey = c.req.param("serviceKey");
+    const routeKey = decodeURIComponent(c.req.param("routeKey")).trim();
+
+    const existing = await auth.db
+      .prepare(`SELECT id FROM routes WHERE service_key = ? AND route_key = ? LIMIT 1`)
+      .bind(serviceKey, routeKey)
+      .first<{ id: string }>();
+
+    if (!existing) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "该用途绑定不存在。", requestId);
+    }
+
+    await auth.db.prepare(`DELETE FROM routes WHERE id = ?`).bind(existing.id).run();
+    return c.json(successEnvelope({ deleted: true, routeKey }, requestId), 200);
+  });
+
+  app.post("/api/v1/apps/:serviceKey/bindings/:routeKey/test", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c, { requireWritable: true });
+    if (!auth.ok) return auth.response;
+
+    const serviceKey = c.req.param("serviceKey");
+    const routeKey = decodeURIComponent(c.req.param("routeKey")).trim();
+
+    const [svc, route] = await Promise.all([
+      getServiceByKey(auth.db, serviceKey),
+      auth.db
+        .prepare(`SELECT * FROM routes WHERE service_key = ? AND route_key = ? LIMIT 1`)
+        .bind(serviceKey, routeKey)
+        .first<{
+          id: string;
+          direction: RouteDirection;
+          target_chat_id: string | null;
+          target_topic_id: string | null;
+        }>(),
+    ]);
+
+    if (!svc) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "应用不存在。", requestId);
+    }
+    if (!route) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "请先保存该用途绑定后再测试。", requestId);
+    }
+
+    if (route.direction === "inbound") {
+      const lastEvent = route.target_chat_id
+        ? await auth.db
+            .prepare(
+              `SELECT created_at FROM inbound_events
+               WHERE chat_id = ?
+               ORDER BY created_at DESC LIMIT 1`,
+            )
+            .bind(route.target_chat_id)
+            .first<{ created_at: string }>()
+        : null;
+      return c.json(
+        successEnvelope(
+          {
+            mode: "inbound_check",
+            lastReceivedAt: lastEvent?.created_at ?? null,
+            message: lastEvent?.created_at
+              ? `该位置最近一次收到消息时间：${lastEvent.created_at.slice(0, 19).replace("T", " ")} UTC。可在对应位置发一条测试消息验证。`
+              : "该用途为接收类，暂未收到历史消息。请直接在已绑定的 Telegram 位置发一条消息测试。",
+          },
+          requestId,
+        ),
+        200,
+      );
+    }
+
+    if (!route.target_chat_id) {
+      return jsonErrorResponse(
+        c,
+        422,
+        "ROUTE_NOT_READY",
+        "该用途尚未绑定收发位置，请先选择位置并保存。",
+        requestId,
+      );
+    }
+
+    const activeBot = await getActiveBot(auth.db);
+    if (!activeBot) {
+      return jsonErrorResponse(c, 503, "BOT_NOT_CONFIGURED", "当前无主用机器人。", requestId);
+    }
+    const creds = await resolveBotCredentialsById(auth.db, c.env, activeBot.id);
+    if (!creds) {
+      return jsonErrorResponse(c, 503, "BOT_NOT_CONFIGURED", "主用机器人凭据不可用。", requestId);
+    }
+
+    const client = new TelegramApiClient({
+      botToken: creds.botToken,
+      baseUrl: c.env.TELEGRAM_API_BASE_URL,
+      transport: options?.transport,
+    });
+    const sendRes = await client.sendMessage({
+      chatId: route.target_chat_id,
+      topicId: route.target_topic_id,
+      text: `✅ NexBot 连通测试\n应用：${svc.displayName}\n用途：${routeKey}`,
+      parseMode: null,
+    });
+
+    if (!sendRes.ok) {
+      return jsonErrorResponse(
+        c,
+        422,
+        "TELEGRAM_API_ERROR",
+        `测试消息发送失败：${sendRes.description}`,
+        requestId,
+      );
+    }
+
+    return c.json(
+      successEnvelope(
+        {
+          mode: "outbound_sent",
+          messageId: String(sendRes.result.message_id),
+          message: "测试消息已成功发送到目标位置。",
+        },
+        requestId,
+      ),
+      200,
+    );
+  });
+
+  // =========================================================================
   // 5. 消息路由 (/api/v1/routes/*)
   // =========================================================================
 
@@ -1193,6 +1792,7 @@ export function registerAdminRoutes(
     if (!auth.ok) return auth.response;
 
     let body: {
+      direction?: RouteDirection;
       targetChatId?: string | null;
       targetTopicId?: string | null;
       commandPatterns?: string[];
@@ -1213,14 +1813,46 @@ export function registerAdminRoutes(
       .bind(id)
       .first<Record<string, unknown>>();
     if (!existing) {
-      return jsonErrorResponse(c, 404, "NOT_FOUND", "路由不存在。", requestId);
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "消息去向不存在。", requestId);
+    }
+
+    const nextDirection: RouteDirection =
+      body.direction === "inbound" ||
+      body.direction === "outbound" ||
+      body.direction === "bidirectional"
+        ? body.direction
+        : (existing.direction as RouteDirection);
+    const nextTargetChatId =
+      body.targetChatId !== undefined
+        ? (body.targetChatId?.trim() || null)
+        : (existing.target_chat_id as string | null);
+    const nextTargetTopicId =
+      body.targetTopicId !== undefined
+        ? (body.targetTopicId?.trim() || null)
+        : (existing.target_topic_id as string | null);
+    const nextCommands = body.commandPatterns
+      ? body.commandPatterns
+          .map((p) => p.trim().toLowerCase().replace(/^\//, ""))
+          .filter(Boolean)
+      : (JSON.parse(String(existing.command_patterns_json ?? "[]")) as string[]);
+
+    const validation = await validateRouteConfiguration({
+      db: auth.db,
+      serviceKey: String(existing.service_key),
+      direction: nextDirection,
+      targetChatId: nextTargetChatId,
+      commandPatterns: nextCommands,
+    });
+    if (!validation.ok) {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", validation.message, requestId);
     }
 
     const nowIso = new Date().toISOString();
     await auth.db
       .prepare(
         `UPDATE routes
-         SET target_chat_id = ?,
+         SET direction = ?,
+             target_chat_id = ?,
              target_topic_id = ?,
              command_patterns_json = ?,
              access_policy = ?,
@@ -1231,17 +1863,10 @@ export function registerAdminRoutes(
          WHERE id = ?`,
       )
       .bind(
-        body.targetChatId !== undefined
-          ? body.targetChatId
-          : (existing.target_chat_id as string | null),
-        body.targetTopicId !== undefined
-          ? body.targetTopicId
-          : (existing.target_topic_id as string | null),
-        body.commandPatterns
-          ? JSON.stringify(
-              body.commandPatterns.map((p) => p.trim().toLowerCase().replace(/^\//, "")),
-            )
-          : (existing.command_patterns_json as string),
+        nextDirection,
+        nextTargetChatId,
+        nextTargetTopicId,
+        JSON.stringify(nextCommands),
         body.accessPolicy ?? (existing.access_policy as string),
         body.allowlistTgIds
           ? JSON.stringify(body.allowlistTgIds)

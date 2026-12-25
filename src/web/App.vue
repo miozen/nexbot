@@ -30,30 +30,27 @@ const MENU_GROUPS: Array<{
   items: Array<{ key: MenuKey; label: string; icon: NavIconName }>;
 }> = [
   {
-    label: "总览",
-    items: [{ key: "overview", label: "概览", icon: "overview" }],
+    label: "常用",
+    items: [
+      { key: "overview", label: "概览", icon: "overview" },
+      { key: "services", label: "应用", icon: "services" },
+      { key: "chats", label: "收发位置", icon: "chats" },
+      { key: "contacts", label: "访客私信", icon: "contacts" },
+    ],
   },
   {
-    label: "通信",
+    label: "系统",
     items: [
       { key: "bots", label: "机器人", icon: "bots" },
-      { key: "chats", label: "会话与话题", icon: "chats" },
-    ],
-  },
-  {
-    label: "路由",
-    items: [
-      { key: "services", label: "服务接入", icon: "services" },
-      { key: "routes", label: "消息路由", icon: "routes" },
-      { key: "contacts", label: "私人联络", icon: "contacts" },
-    ],
-  },
-  {
-    label: "运维",
-    items: [
-      { key: "templates", label: "消息模板", icon: "templates" },
-      { key: "jobs", label: "任务记录", icon: "jobs" },
       { key: "settings", label: "系统设置", icon: "settings" },
+      { key: "jobs", label: "任务记录", icon: "jobs" },
+    ],
+  },
+  {
+    label: "高级",
+    items: [
+      { key: "routes", label: "路由总表", icon: "routes" },
+      { key: "templates", label: "消息模板", icon: "templates" },
     ],
   },
 ];

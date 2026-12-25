@@ -53,7 +53,7 @@ describe("NB-03 Integration: 8-Level Inbound Routing, Bind Codes, Callback Secur
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "5",
+      EXPECTED_SCHEMA_VERSION: "6",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
     };
 
@@ -289,7 +289,7 @@ describe("NB-03 Integration: 8-Level Inbound Routing, Bind Codes, Callback Secur
       },
     });
     simulateSlowService = false;
-    expect(tgCalls.some((c) => c.method === "answerCallbackQuery" && String(c.body.text).includes("处理中"))).toBe(true);
+    expect(tgCalls.some((c) => c.method === "answerCallbackQuery" && String(c.body.text).includes("提交未确认"))).toBe(true);
 
     // 6. Standby old bot limited compatibility (NB-D18)
     await setBotStatus({

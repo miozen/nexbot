@@ -209,8 +209,8 @@ Headers：`Idempotency-Key: <unique_key>`（必填，同一服务内唯一；重
 }
 ```
 
-- **超时与降级**：若业务服务未在 3 秒内返回，NexBot 先执行 `answerCallbackQuery`（提示“处理中，请稍候”）避免 Telegram 按钮转圈超时，随后业务服务通过异步 `POST /api/gw/v1/messages/dispatch` 更新最终消息。
-- **幂等要求**：NexBot 在网络异常重投入站事件时保持 `eventId` 不变；业务服务必须以 `eventId` 或 `callback.token` 执行幂等去重，防止重复记账或重复扣款。
+- **超时与失败释放**：若业务服务在 3 秒内未返回或返回非 2xx 错误，NexBot 立即释放该一次性按钮的已消费标记，并执行 `answerCallbackQuery` 提示“提交未确认，请再点一次”，允许用户重试而不会锁死按钮（同步回调链路不做后台静默重投）。
+- **幂等要求**：因用户重试或网络超时可能导致业务服务收到重复回调，业务服务必须执行幂等去重，防止重复记账或重复扣款；对于多人共用的群内按钮，去重键不得仅依赖 `callback.token`，应结合点击人（`actor.tgUserId`）与业务对象标识（如 `billId`）。
 
 ---
 
