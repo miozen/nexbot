@@ -1,7 +1,7 @@
 # NexBot 跨机器开发接力文档（HANDOFF）
 
-- 更新时间：2026-12-24
-- 当前状态：**NB-00 / NB-01 / NB-02 已全部验收关闭**；**NB-03 待用户授权后启动**
+- 更新时间：2026-12-26
+- 当前状态：**NB-00～NB-06、UX-01～UX-04 及代码审查可靠性/安全修复已完成并通过全量本地校验**（14 test files / 30 tests 全绿，`schema_version = 8`）
 - 目标仓库：`miozen/nexbot`
 
 ---
@@ -9,12 +9,17 @@
 ## 1. 仓库、分支与推送通道
 
 - **GitHub 仓库**：`miozen/nexbot`
-- **推荐 SSH 443 远端地址**（如新机器网络需走 443 端口）：
+- **SSH 443 通道（默认/推荐推送地址）**：
   ```bash
   git clone ssh://git@ssh.github.com:443/miozen/nexbot.git
   cd nexbot
   git checkout dev
   ```
+  - 若已有本地仓库使用默认 22 端口受阻，可直接通过 443 通道推送，或更新 `origin`：
+    ```bash
+    git push ssh://git@ssh.github.com:443/miozen/nexbot.git dev
+    git push ssh://git@ssh.github.com:443/miozen/nexbot.git main
+    ```
 - **分支策略（已确认）**：
   - `dev`：日常开发与自动化测试分支，**不触发** Cloudflare 构建。
   - `main`：Cloudflare Worker `nexbot` **唯一连接分支**；仅在阶段成果验收并经用户明确授权后，由 `dev` 合并至 `main` 触发云端自动构建。
@@ -43,11 +48,15 @@
 | --- | --- | --- |
 | **NB-00** | `DONE` | 双基线专项梳理完成，见 `docs/NB-00-REVIEW.md` |
 | **NB-01** | `DONE` | 10 份正式技术设计文档 + `docs/NB-01-REVIEW.md`（落实 NB-D01～NB-D20） |
-| **NB-02** | `DONE` | 工程骨架、D1 迁移 0001–0003、Telegram 客户端、多机器人加密凭据、Webhook 入站持久化去重、D1 Outbox 多目标引擎、媒体处理、10 项单元/D1 集成测试全部通过，并已完成云端构建与在线验收（见 `docs/NB-02-REPORT.md`） |
+| **NB-02** | `DONE` | 工程骨架、D1 迁移 0001–0003、Telegram 客户端、多机器人加密凭据、Webhook 入站持久化去重、D1 Outbox 多目标引擎、媒体处理（见 `docs/NB-02-REPORT.md`） |
+| **NB-03～NB-06 / UX-01～UX-04** | `DONE` | 8 级入站路由、`/api/gw/v1/*` 服务接入协议、私人联络双向中继、9 菜单管理后台与全局手动主备切换、内置 NexBridge 内容同步模块、应用用途目录与 D1 迁移 `0004`–`0008`（见 `docs/NB-03-REPORT.md`～`docs/NB-UX-04-REPORT.md`） |
+| **源码审查专项修复（2026-12-26）** | `DONE` | 修复 NexBridge Outbox 误用专用 Executor、带按钮消息幂等重放 409 与孤儿 Token、NexBridge 结果刷新 `queueMicrotask` 竞态、路由前缀通配符（`nexsub.car.*`）不一致、多图 `photoMediaKeys` 与空 `targets` 防护、Memos 请求超时、未绑 R2 时 D1 内联媒体 700 KB 上限与保留期生效、登录/恢复限流与 `NaN` 过期绕过、封堵 `/bots/:botId/status` 直接设 `active`、`admin_sessions` 定期清理、手动结案同步子目标、概览按配置时区统计；新增 `tests/integration/audit-fixes.test.ts`，全量 `npm run check` 14 files / 30 tests 全绿 |
 
 ### 当前 Cloudflare 云端已就绪资源（单一云端实例策略）
 - **Worker**：`nexbot`（`https://nexbot.miozen.workers.dev`），仅连接 `main` 分支，Cron `*/5 * * * *`。
-- **D1 数据库**：`nexbot-db`，`database_id = 5a0bd971-1841-4df5-a59a-5a59ee0ba8f8`（已写入 `wrangler.jsonc`），已按序完成 `0001`～`0003` 迁移（`schema_version = 3`）。
+- **D1 数据库**：`nexbot-db`，`database_id = 5a0bd971-1841-4df5-a59a-5a59ee0ba8f8`（已写入 `wrangler.jsonc`），当前期望 `EXPECTED_SCHEMA_VERSION = "8"`（迁移文件 `0001`–`0008`）。
+- **无需绑定 KV**：NexBot 及内置 NexBridge 所有状态均统一落 D1，不再使用 KV。
+- **R2（按需）**：未绑定 `MEDIA_BUCKET` 时，D1 内联媒体托管（`PUT /api/gw/v1/media/:mediaKey`）单文件上限 700 KB（Telegram `file_id` 中转与 NexBridge 相册同步不落 D1，不受此限）；如需托管 >700 KB 文件，按需绑定 R2 `MEDIA_BUCKET` 即可自动切换。
 - **已配置运行时 Secrets**：`NEXBOT_CREDENTIALS_KEY`、`ADMIN_BOOTSTRAP_SECRET`（`wrangler.jsonc` 已设 `"keep_vars": true`）。
 - **构建配置**：`NODE_VERSION=22.23.4`、构建命令 `npm run build`（或 `npm ci && npm run build`）、部署命令 `npx wrangler deploy`。
 - **操作注意**：在 Cloudflare Dashboard 控制台手动修改 Secrets 后，若发现线上脚本意外退回旧版本，只需在 Deployments 中对最新 Git 构建点击「重新运行构建（Retry build）」即可恢复并保留 Secrets。
@@ -60,17 +69,6 @@
 接力启动新会话时，建议按以下顺序定向阅读（避免全仓盲扫）：
 1. `AGENTS.md`（AI 开发红线与门禁）
 2. `docs/NexBot-DESIGN-DECISIONS.md`（v0.4，NB-D01～NB-D20 权威决策）
-3. `docs/CURRENT-PLAN.md`（NB-02～NB-09 进度与下阶段目标）
-4. `docs/NB-02-REPORT.md`（NB-02 实际文件与验收基线）
-5. 进入 NB-03 前定向阅读：`docs/API-CONTRACT.md`、`docs/DATABASE-SCHEMA.md`、`docs/MESSAGE-ROUTING.md`、`docs/TELEGRAM-DESIGN.md`、`docs/TEST-PLAN.md`。
-
----
-
-## 5. 下一阶段入口：NB-03（待用户授权启动）
-
-**NB-03 目标**：双向消息路由、私聊话题管理、`/api/gw/v1/*` 服务接入协议与私人联络双向中继。
-
-**NB-03 启动前准备清单**：
-1. 在新机器 `dev` 分支执行 `npm ci && npm run check`，确认基线全绿（4 test files / 10 tests）。
-2. 待用户明确授权后启动 NB-03 开发，按 `docs/DATABASE-SCHEMA.md` 增量补充 NB-03 所需表（`chat_targets`、`routes`、`callback_tokens`、`private_contacts`、`rate_limit_buckets`、`admin_bind_codes`、`bot_switch_logs`、`message_templates`，并递增 `EXPECTED_SCHEMA_VERSION`）。
-3. 如需在 NB-03 执行私聊话题实机核验（SUP-05），提前向用户确认并获取 1 个已开启 `@BotFather` Threaded Mode 的**测试机器人**，严禁使用生产凭据。
+3. `docs/CURRENT-PLAN.md`（阶段进度与后续目标）
+4. `docs/DEPLOYMENT.md`（云端构建、D1 迁移与验收红线）
+5. 按需定向阅读：`docs/API-CONTRACT.md`、`docs/DATABASE-SCHEMA.md`、`docs/MESSAGE-ROUTING.md`、`docs/TELEGRAM-DESIGN.md`、`docs/TEST-PLAN.md`。

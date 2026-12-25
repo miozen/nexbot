@@ -236,16 +236,20 @@ export async function cleanupExpiredEphemeralMedia(params: {
 
   let deleted = 0;
   for (const item of candidates.results) {
+    const escapedKey = item.media_key
+      .replaceAll("\\", "\\\\")
+      .replaceAll("%", "\\%")
+      .replaceAll("_", "\\_");
     // Protect media still referenced by unfinished delivery jobs (including unknown/retry/pending/leased)
     const activeRef = await params.db
       .prepare(
         `SELECT 1 AS hit FROM delivery_jobs
          WHERE service_key = ?
            AND status IN ('pending', 'leased', 'retry', 'unknown')
-           AND payload_json LIKE ?
+           AND payload_json LIKE ? ESCAPE '\\'
          LIMIT 1`,
       )
-      .bind(item.service_key, `%"${item.media_key}"%`)
+      .bind(item.service_key, `%"${escapedKey}"%`)
       .first<{ hit: number }>();
 
     if (activeRef) {

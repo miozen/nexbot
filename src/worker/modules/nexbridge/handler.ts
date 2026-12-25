@@ -11,6 +11,7 @@ import { getRouteByKey } from "../../db/routes";
 import type { WorkerBindings } from "../../env";
 import {
   buildInlineKeyboardMarkup,
+  createGatewayTargetExecutor,
   type ServiceFetchFn,
 } from "../../gateway/dispatcher";
 import type {
@@ -326,11 +327,12 @@ export async function handleNexBridgeInbound(params: {
         parseMode: null,
       });
 
-      // Dispatch immediately through unified D1 Outbox engine
+      // Dispatch immediately through unified D1 Outbox engine using gateway executor
+      // so any concurrent non-NexBridge due jobs in the shared queue are handled properly
       await processDeliveryOutbox({
         db,
         env,
-        executor: createNexBridgeTargetExecutor({
+        executor: createGatewayTargetExecutor({
           db,
           env,
           serviceFetch: params.serviceFetch,
@@ -620,11 +622,11 @@ export function createNexBridgeTargetExecutor(params: {
       result = { status: "skipped" };
     }
 
-    // Best-effort result message update on the last target or immediately after failure
-    queueMicrotask(() => {
-      void refreshNexBridgeResultMessage({ db, client, deliveryJobId: job.id });
-    });
-
-    return result;
+    return {
+      ...result,
+      afterPersist: async () => {
+        await refreshNexBridgeResultMessage({ db, client, deliveryJobId: job.id });
+      },
+    };
   };
 }

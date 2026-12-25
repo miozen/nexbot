@@ -63,6 +63,21 @@ export function isLegalJobStatusTransition(
   return ALLOWED_JOB_TRANSITIONS[from].has(to);
 }
 
+export async function findExistingDeliveryJob(
+  db: D1Database,
+  serviceKey: string,
+  idempotencyKey: string,
+): Promise<{ id: string; request_hash: string; status: DeliveryJobStatus } | null> {
+  const existing = await db
+    .prepare(
+      `SELECT id, request_hash, status FROM delivery_jobs
+       WHERE service_key = ? AND idempotency_key = ? LIMIT 1`,
+    )
+    .bind(serviceKey, idempotencyKey)
+    .first<{ id: string; request_hash: string; status: DeliveryJobStatus }>();
+  return existing ?? null;
+}
+
 export async function createDeliveryJob(params: {
   db: D1Database;
   serviceKey: string;
@@ -71,6 +86,8 @@ export async function createDeliveryJob(params: {
   jobKind: DeliveryJobKind;
   logicalMessageKey?: string | null;
   payload: Record<string, unknown>;
+  /** Optional deterministic hash input (excluding random runtime tokens) for idempotency comparison. */
+  requestHashInput?: string;
   targets?: DeliveryJobTargetInput[];
   maxAttempts?: number;
 }): Promise<
@@ -79,7 +96,8 @@ export async function createDeliveryJob(params: {
 > {
   const payloadJson = JSON.stringify(params.payload);
   const requestHash = await sha256Hex(
-    `${params.botId}|${params.jobKind}|${params.logicalMessageKey ?? ""}|${payloadJson}`,
+    params.requestHashInput ??
+      `${params.botId}|${params.jobKind}|${params.logicalMessageKey ?? ""}|${payloadJson}`,
   );
   const nowIso = new Date().toISOString();
   const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
@@ -217,6 +235,7 @@ export async function manualTransitionDeliveryJob(params: {
         .bind(nowIso, params.jobId),
     );
   } else {
+    const targetTerminalStatus = params.nextStatus === "sent" ? "sent" : "skipped";
     stmts.push(
       params.db
         .prepare(
@@ -229,6 +248,13 @@ export async function manualTransitionDeliveryJob(params: {
            WHERE id = ?`,
         )
         .bind(params.nextStatus, params.note ?? null, nowIso, nowIso, params.jobId),
+      params.db
+        .prepare(
+          `UPDATE delivery_targets
+           SET status = ?, updated_at = ?
+           WHERE job_id = ? AND status NOT IN ('sent', 'skipped')`,
+        )
+        .bind(targetTerminalStatus, nowIso, params.jobId),
     );
   }
 

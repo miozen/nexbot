@@ -38,6 +38,9 @@ async function readStreamToUint8Array(
   return merged;
 }
 
+const MEMOS_REQUEST_TIMEOUT_MS = 15_000;
+const MEMOS_TEST_TIMEOUT_MS = 10_000;
+
 async function callMemosJson(params: {
   baseUrl: string;
   token: string;
@@ -50,6 +53,11 @@ async function callMemosJson(params: {
   | { ok: false; status: "retry" | "unknown" | "failed"; detail: string }
 > {
   const url = `${params.baseUrl.replace(/\/+$/, "")}${params.path}`;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort("Memos API timeout"),
+    MEMOS_REQUEST_TIMEOUT_MS,
+  );
   try {
     const resp = await params.fetcher(url, {
       method: "POST",
@@ -58,6 +66,7 @@ async function callMemosJson(params: {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(params.body),
+      signal: controller.signal,
     });
 
     if (!resp.ok) {
@@ -82,8 +91,13 @@ async function callMemosJson(params: {
     const data = (await resp.json()) as Record<string, unknown>;
     return { ok: true, data };
   } catch (err) {
+    const timedOut = controller.signal.aborted;
     const safeDetail = sanitizeSensitiveMessage(
-      err instanceof Error ? err.message : "Memos 网络请求失败",
+      timedOut
+        ? "Memos API 请求超时"
+        : err instanceof Error
+          ? err.message
+          : "Memos 网络请求失败",
       [params.token],
     );
     return {
@@ -91,6 +105,8 @@ async function callMemosJson(params: {
       status: params.isCreation ? "unknown" : "retry",
       detail: safeDetail,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -206,6 +222,11 @@ export async function testMemosConnection(params: {
   const fetcher: ServiceFetchFn =
     params.serviceFetch ?? ((input, init) => fetch(input, init));
   const url = `${cleanBase}/api/v1/memos?pageSize=1`;
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort("Memos connectivity check timeout"),
+    MEMOS_TEST_TIMEOUT_MS,
+  );
   try {
     const resp = await fetcher(url, {
       method: "GET",
@@ -213,6 +234,7 @@ export async function testMemosConnection(params: {
         Authorization: `Bearer ${cleanToken}`,
         Accept: "application/json",
       },
+      signal: controller.signal,
     });
     if (!resp.ok) {
       const body = (await resp.text()).slice(0, 160);
@@ -229,9 +251,15 @@ export async function testMemosConnection(params: {
     return {
       ok: false,
       message: sanitizeSensitiveMessage(
-        err instanceof Error ? err.message : "连接 Memos 失败",
+        controller.signal.aborted
+          ? "连接 Memos 超时"
+          : err instanceof Error
+            ? err.message
+            : "连接 Memos 失败",
         [cleanToken],
       ),
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
