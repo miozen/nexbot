@@ -73,6 +73,14 @@ interface AppBindingsPayload {
   };
 }
 
+interface NexBridgeMemosConfigView {
+  memosBaseUrl: string;
+  memosTokenConfigured: boolean;
+  memosTokenHint: string | null;
+  source: "db" | "env" | "none";
+  warning: string | null;
+}
+
 const ACTION_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "send", label: "发送消息" },
   { value: "edit", label: "编辑消息" },
@@ -82,61 +90,27 @@ const ACTION_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "callback_handle", label: "处理按钮回调" },
 ];
 
-const emit = defineEmits<{
-  notify: [kind: "ok" | "warn" | "err", message: string];
-}>();
-
-const services = ref<ServiceItem[]>([]);
-const chatOptions = ref<ChatOption[]>([]);
-const showModal = ref(false);
-const editingService = ref<ServiceItem | null>(null);
-
-// App binding workbench state
-const activeAppKey = ref<string | null>(null);
-const appBindings = ref<AppBindingsPayload | null>(null);
-const loadingBindings = ref(false);
-const slotSelections = ref<Record<string, string>>({});
-const repeatableSuffix = ref<Record<string, string>>({});
-const repeatableChatPick = ref<Record<string, string>>({});
-const inlineTopicName = ref("");
-const creatingTopic = ref(false);
-const pendingTestConfirm = ref<{ routeKey: string; label: string; targetDesc: string } | null>(null);
-const customRouteKey = ref("");
-const customChatPick = ref("");
-const customDirection = ref<"outbound" | "inbound" | "bidirectional">("outbound");
-
-// NexBridge Memos config modal state
-interface NexBridgeMemosConfigView {
-  memosBaseUrl: string;
-  memosTokenConfigured: boolean;
-  memosTokenHint: string | null;
-  source: "db" | "env" | "none";
-  warning: string | null;
-}
-const showMemosModal = ref(false);
-const loadingMemosConfig = ref(false);
-const savingMemosConfig = ref(false);
-const testingMemos = ref(false);
-const memosConfig = ref<NexBridgeMemosConfigView | null>(null);
-const memosBaseUrlInput = ref("");
-const memosTokenInput = ref("");
-
-const key = ref("");
-const name = ref("");
-const kind = ref<"http" | "service_binding" | "builtin">("http");
-const endpoint = ref("");
-const binding = ref("");
-const showAdvancedAppOptions = ref(false);
 const APP_PRESETS = [
   { key: "nexsub", name: "NexSub 订阅管理" },
   { key: "nexpos", name: "NexPOS 收银系统" },
   { key: "nexvia", name: "NexVia 路由系统" },
 ];
 
-function applyAppPreset(preset: { key: string; name: string }): void {
-  key.value = preset.key;
-  name.value = preset.name;
-}
+const emit = defineEmits<{
+  notify: [kind: "ok" | "warn" | "err", message: string];
+}>();
+
+const services = ref<ServiceItem[]>([]);
+const chatOptions = ref<ChatOption[]>([]);
+
+// Create new app modal
+const showCreateModal = ref(false);
+const key = ref("");
+const name = ref("");
+const kind = ref<"http" | "service_binding" | "builtin">("http");
+const endpoint = ref("");
+const binding = ref("");
+const showAdvancedAppOptions = ref(false);
 const selectedActions = ref<string[]>([
   "send",
   "edit",
@@ -146,6 +120,43 @@ const selectedActions = ref<string[]>([
   "callback_handle",
 ]);
 const routesText = ref("*");
+
+// Unified Config Modal (Tabs: purposes | basic | memos)
+const configuringService = ref<ServiceItem | null>(null);
+const configTab = ref<"purposes" | "basic" | "memos">("purposes");
+const appBindings = ref<AppBindingsPayload | null>(null);
+const loadingBindings = ref(false);
+const slotSelections = ref<Record<string, string>>({});
+const repeatableSuffix = ref<Record<string, string>>({});
+const repeatableChatPick = ref<Record<string, string>>({});
+const inlineTopicName = ref("");
+const creatingTopic = ref(false);
+const customRouteKey = ref("");
+const customChatPick = ref("");
+const customDirection = ref<"outbound" | "inbound" | "bidirectional">("outbound");
+
+// Edit basic fields inside Config Modal
+const editName = ref("");
+const editKind = ref<"http" | "service_binding" | "builtin">("http");
+const editEndpoint = ref("");
+const editBinding = ref("");
+const editActions = ref<string[]>([]);
+const editRoutesText = ref("*");
+const showEditAdvanced = ref(false);
+
+// NexBridge Memos config tab state
+const loadingMemosConfig = ref(false);
+const savingMemosConfig = ref(false);
+const testingMemos = ref(false);
+const memosConfig = ref<NexBridgeMemosConfigView | null>(null);
+const memosBaseUrlInput = ref("");
+const memosTokenInput = ref("");
+
+// Secondary confirmation modals
+const pendingTestConfirm = ref<{ routeKey: string; label: string; targetDesc: string } | null>(null);
+const pendingDeleteService = ref<ServiceItem | null>(null);
+const pendingRotateService = ref<ServiceItem | null>(null);
+
 const oneTimeSecrets = ref<{
   serviceKey?: string;
   apiToken: string;
@@ -172,7 +183,7 @@ const customBindings = computed(
 function kindLabel(k: ServiceItem["kind"]): string {
   if (k === "builtin") return "内置模块";
   if (k === "service_binding") return "Worker 直连";
-  return "HTTP 回调";
+  return "HTTP 接口";
 }
 
 function chatTypeLabel(chatType: string): string {
@@ -227,7 +238,12 @@ function bindingsForRepeatable(prefix: string): AppBindingItem[] {
   );
 }
 
-function toggleAction(actionValue: string): void {
+function applyAppPreset(preset: { key: string; name: string }): void {
+  key.value = preset.key;
+  name.value = preset.name;
+}
+
+function toggleCreateAction(actionValue: string): void {
   if (selectedActions.value.includes(actionValue)) {
     selectedActions.value = selectedActions.value.filter((a) => a !== actionValue);
   } else {
@@ -235,13 +251,21 @@ function toggleAction(actionValue: string): void {
   }
 }
 
+function toggleEditAction(actionValue: string): void {
+  if (editActions.value.includes(actionValue)) {
+    editActions.value = editActions.value.filter((a) => a !== actionValue);
+  } else {
+    editActions.value = [...editActions.value, actionValue];
+  }
+}
+
 function openCreateModal(): void {
-  editingService.value = null;
   key.value = "";
   name.value = "";
   kind.value = "http";
   endpoint.value = "";
   binding.value = "";
+  showAdvancedAppOptions.value = false;
   selectedActions.value = [
     "send",
     "edit",
@@ -251,21 +275,30 @@ function openCreateModal(): void {
     "callback_handle",
   ];
   routesText.value = "*";
-  showAdvancedAppOptions.value = false;
-  showModal.value = true;
+  showCreateModal.value = true;
 }
 
-function openEditModal(svc: ServiceItem): void {
-  editingService.value = svc;
-  key.value = svc.serviceKey;
-  name.value = svc.displayName;
-  kind.value = svc.kind;
-  endpoint.value = svc.endpointUrl ?? "";
-  binding.value = svc.bindingName ?? "";
-  selectedActions.value = [...svc.allowedActions];
-  routesText.value = svc.allowedRouteKeys.join(", ");
-  showAdvancedAppOptions.value = false;
-  showModal.value = true;
+function closeConfigModal(): void {
+  configuringService.value = null;
+  appBindings.value = null;
+  memosConfig.value = null;
+}
+
+async function openConfigModal(svc: ServiceItem): Promise<void> {
+  configuringService.value = svc;
+  configTab.value = "purposes";
+  editName.value = svc.displayName;
+  editKind.value = svc.kind;
+  editEndpoint.value = svc.endpointUrl ?? "";
+  editBinding.value = svc.bindingName ?? "";
+  editActions.value = [...svc.allowedActions];
+  editRoutesText.value = svc.allowedRouteKeys.join(", ");
+  showEditAdvanced.value = false;
+
+  await loadAppBindings(svc.serviceKey);
+  if (svc.serviceKey === "nexbridge_builtin") {
+    void loadMemosConfig();
+  }
 }
 
 async function load(): Promise<void> {
@@ -276,8 +309,16 @@ async function load(): Promise<void> {
     ]);
     services.value = sRes.services;
     chatOptions.value = cRes.chats;
-    if (activeAppKey.value) {
-      await loadAppBindings(activeAppKey.value);
+    if (configuringService.value) {
+      const refreshed = sRes.services.find(
+        (s) => s.serviceKey === configuringService.value?.serviceKey,
+      );
+      if (refreshed) {
+        configuringService.value = refreshed;
+        await loadAppBindings(refreshed.serviceKey);
+      } else {
+        closeConfigModal();
+      }
     }
   } catch (err) {
     emit("notify", "err", err instanceof Error ? err.message : "加载应用列表失败");
@@ -285,7 +326,6 @@ async function load(): Promise<void> {
 }
 
 async function loadAppBindings(serviceKey: string): Promise<void> {
-  activeAppKey.value = serviceKey;
   loadingBindings.value = true;
   try {
     const payload = await apiRequest<AppBindingsPayload>(
@@ -311,12 +351,28 @@ async function loadAppBindings(serviceKey: string): Promise<void> {
   }
 }
 
+async function loadMemosConfig(): Promise<void> {
+  loadingMemosConfig.value = true;
+  memosTokenInput.value = "";
+  try {
+    const cfg = await apiRequest<NexBridgeMemosConfigView>(
+      "/api/v1/modules/nexbridge/config",
+    );
+    memosConfig.value = cfg;
+    memosBaseUrlInput.value = cfg.memosBaseUrl;
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "读取 Memos 配置失败");
+  } finally {
+    loadingMemosConfig.value = false;
+  }
+}
+
 async function saveBinding(
   routeKey: string,
   chatOptionId: string,
   extra?: { direction?: "outbound" | "inbound" | "bidirectional" },
 ): Promise<void> {
-  if (!activeAppKey.value) return;
+  if (!configuringService.value) return;
   const hit = businessChats.value.find((c) => c.id === chatOptionId);
   if (!hit) {
     emit("notify", "warn", "请先选择一个收发位置。");
@@ -325,7 +381,7 @@ async function saveBinding(
   busy.value = true;
   try {
     const res = await apiRequest<{ addedToAllowedRouteKeys: boolean }>(
-      `/api/v1/apps/${encodeURIComponent(activeAppKey.value)}/bindings/${encodeURIComponent(routeKey)}`,
+      `/api/v1/apps/${encodeURIComponent(configuringService.value.serviceKey)}/bindings/${encodeURIComponent(routeKey)}`,
       {
         method: "PUT",
         body: {
@@ -378,11 +434,11 @@ async function addCustomBinding(): Promise<void> {
 }
 
 async function removeBinding(routeKey: string): Promise<void> {
-  if (!activeAppKey.value) return;
+  if (!configuringService.value) return;
   busy.value = true;
   try {
     await apiRequest(
-      `/api/v1/apps/${encodeURIComponent(activeAppKey.value)}/bindings/${encodeURIComponent(routeKey)}`,
+      `/api/v1/apps/${encodeURIComponent(configuringService.value.serviceKey)}/bindings/${encodeURIComponent(routeKey)}`,
       { method: "DELETE" },
     );
     emit("notify", "ok", "已解除该用途绑定。");
@@ -424,12 +480,12 @@ function requestTestBinding(routeKey: string, label: string): void {
 }
 
 async function executeTestBinding(routeKey: string): Promise<void> {
-  if (!activeAppKey.value) return;
+  if (!configuringService.value) return;
   pendingTestConfirm.value = null;
   busy.value = true;
   try {
     const res = await apiRequest<{ mode: string; message: string }>(
-      `/api/v1/apps/${encodeURIComponent(activeAppKey.value)}/bindings/${encodeURIComponent(routeKey)}/test`,
+      `/api/v1/apps/${encodeURIComponent(configuringService.value.serviceKey)}/bindings/${encodeURIComponent(routeKey)}/test`,
       { method: "POST" },
     );
     emit("notify", "ok", res.message);
@@ -458,7 +514,7 @@ async function quickCreateTopic(): Promise<void> {
   }
 }
 
-async function submitService(): Promise<void> {
+async function createService(): Promise<void> {
   busy.value = true;
   const routeKeys = routesText.value
     .split(",")
@@ -466,61 +522,60 @@ async function submitService(): Promise<void> {
     .filter(Boolean);
 
   try {
-    if (editingService.value) {
-      await apiRequest(`/api/v1/services/${editingService.value.serviceKey}`, {
-        method: "PATCH",
-        body: {
-          displayName: name.value,
-          endpointUrl: kind.value === "http" ? endpoint.value || null : null,
-          bindingName: kind.value === "service_binding" ? binding.value || null : null,
-          allowedActions: selectedActions.value,
-          allowedRouteKeys: routeKeys,
-        },
-      });
-      showModal.value = false;
-      editingService.value = null;
-      emit("notify", "ok", "应用配置已更新。");
-      await load();
-      return;
-    }
-
     const res = await apiRequest<{
       service: { serviceKey: string };
       apiToken: string;
       callbackSecret: string;
-    }>(
-      "/api/v1/services",
-      {
-        method: "POST",
-        body: {
-          serviceKey: key.value.trim() || undefined,
-          displayName: name.value,
-          kind: kind.value,
-          endpointUrl: endpoint.value || null,
-          bindingName: binding.value || null,
-          allowedActions: selectedActions.value,
-          allowedRouteKeys: routeKeys,
-        },
+    }>("/api/v1/services", {
+      method: "POST",
+      body: {
+        serviceKey: key.value.trim() || undefined,
+        displayName: name.value,
+        kind: kind.value,
+        endpointUrl: endpoint.value || null,
+        bindingName: binding.value || null,
+        allowedActions: selectedActions.value,
+        allowedRouteKeys: routeKeys,
       },
-    );
-    showModal.value = false;
+    });
+    showCreateModal.value = false;
     oneTimeSecrets.value = {
       serviceKey: res.service.serviceKey,
       apiToken: res.apiToken,
       callbackSecret: res.callbackSecret,
     };
-    emit("notify", "ok", "应用已接入，请立即复制一次性密钥。");
+    emit("notify", "ok", "应用已接入，请立即复制一次性凭据。");
     await load();
   } catch (err) {
-    emit(
-      "notify",
-      "err",
-      err instanceof Error
-        ? err.message
-        : editingService.value
-          ? "更新应用失败"
-          : "接入应用失败",
-    );
+    emit("notify", "err", err instanceof Error ? err.message : "接入应用失败");
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function saveBasicConfig(): Promise<void> {
+  if (!configuringService.value) return;
+  busy.value = true;
+  const routeKeys = editRoutesText.value
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+  try {
+    await apiRequest(`/api/v1/services/${configuringService.value.serviceKey}`, {
+      method: "PATCH",
+      body: {
+        displayName: editName.value,
+        endpointUrl: editKind.value === "http" ? editEndpoint.value || null : null,
+        bindingName: editKind.value === "service_binding" ? editBinding.value || null : null,
+        allowedActions: editActions.value,
+        allowedRouteKeys: routeKeys,
+      },
+    });
+    emit("notify", "ok", "应用基本设置已保存。");
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "更新应用失败");
   } finally {
     busy.value = false;
   }
@@ -539,33 +594,52 @@ async function toggleEnable(svc: ServiceItem): Promise<void> {
   }
 }
 
-async function rotateToken(svc: ServiceItem): Promise<void> {
+async function executeRotateToken(): Promise<void> {
+  const svc = pendingRotateService.value;
+  if (!svc) return;
+  pendingRotateService.value = null;
+  busy.value = true;
   try {
     const res = await apiRequest<{ apiToken: string }>(
       `/api/v1/services/${svc.serviceKey}/rotate-token`,
       { method: "POST" },
     );
-    oneTimeSecrets.value = { apiToken: res.apiToken };
-    emit("notify", "warn", `已轮换 ${svc.displayName} 的接入令牌，旧令牌立即失效。`);
+    oneTimeSecrets.value = {
+      serviceKey: svc.serviceKey,
+      apiToken: res.apiToken,
+    };
+    closeConfigModal();
+    emit("notify", "warn", `已轮换 ${svc.displayName} 的接入令牌，旧令牌立即失效，请复制上方新令牌。`);
   } catch (err) {
-    emit("notify", "err", err instanceof Error ? err.message : "轮换失败");
+    emit("notify", "err", err instanceof Error ? err.message : "轮换令牌失败");
+  } finally {
+    busy.value = false;
   }
 }
 
-async function openMemosConfigModal(): Promise<void> {
-  showMemosModal.value = true;
-  loadingMemosConfig.value = true;
-  memosTokenInput.value = "";
+async function executeDeleteService(): Promise<void> {
+  const svc = pendingDeleteService.value;
+  if (!svc) return;
+  pendingDeleteService.value = null;
+  busy.value = true;
   try {
-    const cfg = await apiRequest<NexBridgeMemosConfigView>(
-      "/api/v1/modules/nexbridge/config",
+    const res = await apiRequest<{ removedRoutesCount: number }>(
+      `/api/v1/services/${encodeURIComponent(svc.serviceKey)}`,
+      { method: "DELETE" },
     );
-    memosConfig.value = cfg;
-    memosBaseUrlInput.value = cfg.memosBaseUrl;
+    if (configuringService.value?.serviceKey === svc.serviceKey) {
+      closeConfigModal();
+    }
+    emit(
+      "notify",
+      "ok",
+      `已删除应用「${svc.displayName}」${res.removedRoutesCount > 0 ? `并清理 ${res.removedRoutesCount} 条消息去向` : ""}。`,
+    );
+    await load();
   } catch (err) {
-    emit("notify", "err", err instanceof Error ? err.message : "读取 Memos 配置失败");
+    emit("notify", "err", err instanceof Error ? err.message : "删除应用失败");
   } finally {
-    loadingMemosConfig.value = false;
+    busy.value = false;
   }
 }
 
@@ -625,7 +699,7 @@ onMounted(() => {
     <header class="card-header">
       <div>
         <h2 class="title">应用</h2>
-        <p class="subtitle">在这里接入应用、直接为每个用途选择收发位置并一键测试连通性</p>
+        <p class="subtitle">在这里接入应用、统一配置收发位置与参数并一键测试连通性</p>
       </div>
       <button class="button" type="button" @click="openCreateModal">+ 接入应用</button>
     </header>
@@ -679,31 +753,24 @@ onMounted(() => {
                   <button
                     class="button button-sm"
                     type="button"
-                    @click="loadAppBindings(s.serviceKey)"
+                    @click="openConfigModal(s)"
                   >
-                    配置用途
+                    配置
                   </button>
                   <button
-                    v-if="s.serviceKey === 'nexbridge_builtin'"
-                    class="button button-ghost button-sm"
+                    class="button button-warn button-sm"
                     type="button"
-                    @click="openMemosConfigModal"
+                    @click="toggleEnable(s)"
                   >
-                    Memos 配置
-                  </button>
-                  <button class="button button-ghost button-sm" type="button" @click="openEditModal(s)">
-                    编辑
+                    {{ s.isEnabled ? "停用" : "启用" }}
                   </button>
                   <button
                     v-if="s.kind !== 'builtin'"
-                    class="button button-ghost button-sm"
+                    class="button button-danger button-sm"
                     type="button"
-                    @click="rotateToken(s)"
+                    @click="pendingDeleteService = s"
                   >
-                    轮换令牌
-                  </button>
-                  <button class="button button-warn button-sm" type="button" @click="toggleEnable(s)">
-                    {{ s.isEnabled ? "停用" : "启用" }}
+                    删除
                   </button>
                 </div>
               </td>
@@ -713,73 +780,204 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- UX-04: App Purpose Binding Modal -->
+    <!-- Unified Tabbed App Configuration Modal -->
     <div
-      v-if="appBindings"
+      v-if="configuringService"
       class="modal-backdrop"
-      @click.self="activeAppKey = null; appBindings = null"
+      @click.self="closeConfigModal"
     >
       <div class="modal-dialog modal-dialog-wide stack">
-        <div class="card-header">
-          <div>
-            <h3 class="section-title">
-              {{ appBindings.service.displayName }} · 用途与收发位置配置
-            </h3>
-            <p class="notice">
-              为每个用途选择对应的收发位置，点击「保存」后即可直接点击「测试」验证效果。
-            </p>
-          </div>
+        <div class="stack" style="gap: 0.25rem">
+          <h3 class="section-title">{{ configuringService.displayName }} · 应用配置</h3>
+          <p class="notice">
+            应用标识：<code>{{ configuringService.serviceKey }}</code> · {{ kindLabel(configuringService.kind) }}
+          </p>
+        </div>
+
+        <div class="tabs">
           <button
-            class="button button-ghost button-sm"
+            class="tab"
+            :class="{ active: configTab === 'purposes' }"
             type="button"
-            @click="activeAppKey = null; appBindings = null"
+            @click="configTab = 'purposes'"
           >
-            关闭
+            用途与位置
+          </button>
+          <button
+            class="tab"
+            :class="{ active: configTab === 'basic' }"
+            type="button"
+            @click="configTab = 'basic'"
+          >
+            基本设置
+          </button>
+          <button
+            v-if="configuringService.serviceKey === 'nexbridge_builtin'"
+            class="tab"
+            :class="{ active: configTab === 'memos' }"
+            type="button"
+            @click="configTab = 'memos'"
+          >
+            Memos 接口
           </button>
         </div>
 
-        <div v-if="loadingBindings" class="notice">正在加载用途配置...</div>
+        <!-- Tab 1: Purposes & Location Bindings -->
+        <template v-if="configTab === 'purposes'">
+          <div v-if="loadingBindings || !appBindings" class="notice">正在加载用途配置...</div>
+          <template v-else>
+            <div class="card-subtle row" style="justify-content: space-between; flex-wrap: wrap">
+              <span class="notice">还没有专用私聊话题？可直接在这里新建，新建后会立刻出现在下方下拉框中：</span>
+              <form class="row" @submit.prevent="quickCreateTopic">
+                <input
+                  v-model="inlineTopicName"
+                  style="padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  placeholder="输入话题名称"
+                />
+                <button class="button button-ghost button-sm" type="submit" :disabled="creatingTopic">
+                  + 新建私聊话题
+                </button>
+              </form>
+            </div>
 
-        <template v-else>
-          <!-- Quick create private topic inline -->
-          <div class="card-subtle row" style="justify-content: space-between; flex-wrap: wrap">
-            <span class="notice">还没有专用私聊话题？可直接在这里新建，新建后会立刻出现在下方下拉框中：</span>
-            <form class="row" @submit.prevent="quickCreateTopic">
-              <input
-                v-model="inlineTopicName"
-                style="padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-                placeholder="输入话题名称"
-              />
-              <button class="button button-ghost button-sm" type="submit" :disabled="creatingTopic">
-                + 新建私聊话题
-              </button>
-            </form>
-          </div>
+            <div v-if="fixedTemplates.length > 0" class="stack">
+              <article v-for="tpl in fixedTemplates" :key="tpl.routeKey" class="list-item" style="flex-wrap: wrap">
+                <div class="stack" style="gap: 0.25rem; flex: 1 1 200px; min-width: 0">
+                  <div class="row">
+                    <strong>{{ tpl.label }}</strong>
+                    <span class="badge badge-muted">{{ tpl.directionHint }}</span>
+                    <span v-if="tpl.required" class="badge badge-warn">必填</span>
+                    <span
+                      class="badge"
+                      :class="bindingByRouteKey(tpl.routeKey)?.ready ? 'badge-ok' : 'badge-muted'"
+                    >
+                      {{ bindingByRouteKey(tpl.routeKey)?.ready ? "已就绪" : "未绑定" }}
+                    </span>
+                  </div>
+                  <p class="notice">{{ tpl.description }}</p>
+                </div>
 
-          <!-- Fixed Catalog Purposes -->
-          <div v-if="fixedTemplates.length > 0" class="stack">
-            <article v-for="tpl in fixedTemplates" :key="tpl.routeKey" class="list-item" style="flex-wrap: wrap">
-              <div class="stack" style="gap: 0.25rem; flex: 1 1 200px; min-width: 0">
-                <div class="row">
-                  <strong>{{ tpl.label }}</strong>
-                  <span class="badge badge-muted">{{ tpl.directionHint }}</span>
-                  <span v-if="tpl.required" class="badge badge-warn">必填</span>
-                  <span
-                    class="badge"
-                    :class="bindingByRouteKey(tpl.routeKey)?.ready ? 'badge-ok' : 'badge-muted'"
+                <div class="row" style="flex-wrap: wrap">
+                  <select
+                    v-model="slotSelections[tpl.routeKey]"
+                    style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                   >
-                    {{ bindingByRouteKey(tpl.routeKey)?.ready ? "已就绪" : "未绑定" }}
+                    <option value="">-- 选择收发位置 --</option>
+                    <option
+                      v-for="c in filteredChatsFor(tpl.allowedLocations)"
+                      :key="c.id"
+                      :value="c.id"
+                    >
+                      {{ chatDisplayName(c) }}
+                    </option>
+                  </select>
+                  <button
+                    class="button button-sm"
+                    type="button"
+                    :disabled="busy || !slotSelections[tpl.routeKey]"
+                    @click="saveBinding(tpl.routeKey, slotSelections[tpl.routeKey] || '')"
+                  >
+                    保存
+                  </button>
+                  <button
+                    v-if="bindingByRouteKey(tpl.routeKey)"
+                    class="button button-ghost button-sm"
+                    type="button"
+                    :disabled="busy"
+                    @click="requestTestBinding(tpl.routeKey, tpl.label)"
+                  >
+                    测试
+                  </button>
+                  <button
+                    v-if="bindingByRouteKey(tpl.routeKey)"
+                    class="button button-danger button-sm"
+                    type="button"
+                    :disabled="busy"
+                    @click="removeBinding(tpl.routeKey)"
+                  >
+                    解绑
+                  </button>
+                </div>
+              </article>
+            </div>
+
+            <div v-for="tpl in repeatableTemplates" :key="tpl.routeKey" class="card-subtle stack">
+              <div class="row">
+                <strong>{{ tpl.label }}</strong>
+                <span class="badge badge-muted">{{ tpl.directionHint }}</span>
+                <span
+                  v-if="tpl.requiresCallbackEndpoint && !appBindings.service.hasCallbackChannel"
+                  class="badge badge-warn"
+                >
+                  未配置回调地址，按钮点击暂无法回传
+                </span>
+              </div>
+              <p class="notice">{{ tpl.description }}</p>
+
+              <div
+                v-for="b in bindingsForRepeatable(tpl.routeKey)"
+                :key="b.id"
+                class="list-item"
+                style="background: var(--surface); flex-wrap: wrap"
+              >
+                <div class="row">
+                  <strong>{{ b.routeKey.slice(tpl.routeKey.length) }}</strong>
+                  <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
+                    {{ b.callbackMissing ? "缺回调地址" : b.ready ? "已就绪" : "待绑定" }}
                   </span>
                 </div>
-                <p class="notice">{{ tpl.description }}</p>
+                <div class="row" style="flex-wrap: wrap">
+                  <select
+                    v-model="slotSelections[b.routeKey]"
+                    style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  >
+                    <option value="">-- 选择群组 --</option>
+                    <option
+                      v-for="c in filteredChatsFor(tpl.allowedLocations)"
+                      :key="c.id"
+                      :value="c.id"
+                    >
+                      {{ chatDisplayName(c) }}
+                    </option>
+                  </select>
+                  <button
+                    class="button button-sm"
+                    type="button"
+                    :disabled="busy || !slotSelections[b.routeKey]"
+                    @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
+                  >
+                    保存
+                  </button>
+                  <button
+                    class="button button-ghost button-sm"
+                    type="button"
+                    :disabled="busy"
+                    @click="requestTestBinding(b.routeKey, `${tpl.label} (${b.routeKey.slice(tpl.routeKey.length)})`)"
+                  >
+                    测试
+                  </button>
+                  <button
+                    class="button button-danger button-sm"
+                    type="button"
+                    :disabled="busy"
+                    @click="removeBinding(b.routeKey)"
+                  >
+                    移除
+                  </button>
+                </div>
               </div>
 
               <div class="row" style="flex-wrap: wrap">
+                <input
+                  v-model="repeatableSuffix[tpl.routeKey]"
+                  style="flex: 1 1 170px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  :placeholder="tpl.suffixPlaceholder || '填写英文标识'"
+                />
                 <select
-                  v-model="slotSelections[tpl.routeKey]"
+                  v-model="repeatableChatPick[tpl.routeKey]"
                   style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 >
-                  <option value="">-- 选择收发位置 --</option>
+                  <option value="">-- 选择群组或话题 --</option>
                   <option
                     v-for="c in filteredChatsFor(tpl.allowedLocations)"
                     :key="c.id"
@@ -791,215 +989,339 @@ onMounted(() => {
                 <button
                   class="button button-sm"
                   type="button"
-                  :disabled="busy || !slotSelections[tpl.routeKey]"
-                  @click="saveBinding(tpl.routeKey, slotSelections[tpl.routeKey] || '')"
-                >
-                  保存
-                </button>
-                <button
-                  v-if="bindingByRouteKey(tpl.routeKey)"
-                  class="button button-ghost button-sm"
-                  type="button"
                   :disabled="busy"
-                  @click="requestTestBinding(tpl.routeKey, tpl.label)"
+                  @click="addRepeatableBinding(tpl)"
                 >
-                  测试
-                </button>
-                <button
-                  v-if="bindingByRouteKey(tpl.routeKey)"
-                  class="button button-danger button-sm"
-                  type="button"
-                  :disabled="busy"
-                  @click="removeBinding(tpl.routeKey)"
-                >
-                  解绑
+                  + 添加
                 </button>
               </div>
-            </article>
-          </div>
-
-          <!-- Repeatable Catalog Purposes (e.g. NexSub Car Groups) -->
-          <div v-for="tpl in repeatableTemplates" :key="tpl.routeKey" class="card-subtle stack">
-            <div class="row">
-              <strong>{{ tpl.label }}</strong>
-              <span class="badge badge-muted">{{ tpl.directionHint }}</span>
-              <span
-                v-if="tpl.requiresCallbackEndpoint && !appBindings.service.hasCallbackChannel"
-                class="badge badge-warn"
-              >
-                未配置回调地址，按钮点击暂无法回传
-              </span>
             </div>
-            <p class="notice">{{ tpl.description }}</p>
 
-            <div
-              v-for="b in bindingsForRepeatable(tpl.routeKey)"
-              :key="b.id"
-              class="list-item"
-              style="background: var(--surface); flex-wrap: wrap"
-            >
-              <div class="row">
-                <strong>{{ b.routeKey.slice(tpl.routeKey.length) }}</strong>
-                <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
-                  {{ b.callbackMissing ? "缺回调地址" : b.ready ? "已就绪" : "待绑定" }}
-                </span>
-              </div>
-              <div class="row" style="flex-wrap: wrap">
-                <select
-                  v-model="slotSelections[b.routeKey]"
-                  style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-                >
-                  <option value="">-- 选择群组 --</option>
-                  <option
-                    v-for="c in filteredChatsFor(tpl.allowedLocations)"
-                    :key="c.id"
-                    :value="c.id"
+            <div v-if="customBindings.length > 0 || appBindings.templates.length === 0" class="stack">
+              <h4 class="section-title" style="font-size: 0.88rem">自定义用途</h4>
+              <article
+                v-for="b in customBindings"
+                :key="b.id"
+                class="list-item"
+                style="flex-wrap: wrap"
+              >
+                <div class="row">
+                  <code>{{ b.routeKey }}</code>
+                  <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
+                    {{ b.ready ? "已就绪" : "未就绪" }}
+                  </span>
+                </div>
+                <div class="row" style="flex-wrap: wrap">
+                  <select
+                    v-model="slotSelections[b.routeKey]"
+                    style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                   >
-                    {{ chatDisplayName(c) }}
-                  </option>
-                </select>
-                <button
-                  class="button button-sm"
-                  type="button"
-                  :disabled="busy || !slotSelections[b.routeKey]"
-                  @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
-                >
-                  保存
-                </button>
-                <button
-                  class="button button-ghost button-sm"
-                  type="button"
-                  :disabled="busy"
-                  @click="requestTestBinding(b.routeKey, `${tpl.label} (${b.routeKey.slice(tpl.routeKey.length)})`)"
-                >
-                  测试
-                </button>
-                <button
-                  class="button button-danger button-sm"
-                  type="button"
-                  :disabled="busy"
-                  @click="removeBinding(b.routeKey)"
-                >
-                  移除
-                </button>
-              </div>
-            </div>
+                    <option value="">-- 选择收发位置 --</option>
+                    <option v-for="c in businessChats" :key="c.id" :value="c.id">
+                      {{ chatDisplayName(c) }}
+                    </option>
+                  </select>
+                  <button
+                    class="button button-sm"
+                    type="button"
+                    :disabled="busy || !slotSelections[b.routeKey]"
+                    @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
+                  >
+                    保存
+                  </button>
+                  <button
+                    class="button button-ghost button-sm"
+                    type="button"
+                    :disabled="busy"
+                    @click="requestTestBinding(b.routeKey, b.routeKey)"
+                  >
+                    测试
+                  </button>
+                  <button
+                    class="button button-danger button-sm"
+                    type="button"
+                    :disabled="busy"
+                    @click="removeBinding(b.routeKey)"
+                  >
+                    解绑
+                  </button>
+                </div>
+              </article>
 
-            <div class="row" style="flex-wrap: wrap">
-              <input
-                v-model="repeatableSuffix[tpl.routeKey]"
-                style="flex: 1 1 170px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-                :placeholder="tpl.suffixPlaceholder || '填写英文标识'"
-              />
-              <select
-                v-model="repeatableChatPick[tpl.routeKey]"
-                style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-              >
-                <option value="">-- 选择群组或话题 --</option>
-                <option
-                  v-for="c in filteredChatsFor(tpl.allowedLocations)"
-                  :key="c.id"
-                  :value="c.id"
-                >
-                  {{ chatDisplayName(c) }}
-                </option>
-              </select>
-              <button
-                class="button button-sm"
-                type="button"
-                :disabled="busy"
-                @click="addRepeatableBinding(tpl)"
-              >
-                + 添加
-              </button>
-            </div>
-          </div>
-
-          <!-- Custom / Third-party Purposes -->
-          <div v-if="customBindings.length > 0 || appBindings.templates.length === 0" class="stack">
-            <h4 class="section-title" style="font-size: 0.88rem">自定义用途</h4>
-            <article
-              v-for="b in customBindings"
-              :key="b.id"
-              class="list-item"
-              style="flex-wrap: wrap"
-            >
-              <div class="row">
-                <code>{{ b.routeKey }}</code>
-                <span class="badge" :class="b.ready ? 'badge-ok' : 'badge-warn'">
-                  {{ b.ready ? "已就绪" : "未就绪" }}
-                </span>
-              </div>
-              <div class="row" style="flex-wrap: wrap">
+              <div v-if="appBindings.templates.length === 0" class="row" style="flex-wrap: wrap">
+                <input
+                  v-model="customRouteKey"
+                  style="flex: 1 1 160px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  placeholder="用途标识（如 muse.news）"
+                />
                 <select
-                  v-model="slotSelections[b.routeKey]"
-                  style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.35rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  v-model="customDirection"
+                  style="padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                >
+                  <option value="outbound">发送通知</option>
+                  <option value="inbound">接收消息</option>
+                  <option value="bidirectional">收发都要</option>
+                </select>
+                <select
+                  v-model="customChatPick"
+                  style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
                 >
                   <option value="">-- 选择收发位置 --</option>
                   <option v-for="c in businessChats" :key="c.id" :value="c.id">
                     {{ chatDisplayName(c) }}
                   </option>
                 </select>
-                <button
-                  class="button button-sm"
-                  type="button"
-                  :disabled="busy || !slotSelections[b.routeKey]"
-                  @click="saveBinding(b.routeKey, slotSelections[b.routeKey] || '')"
-                >
-                  保存
-                </button>
-                <button
-                  class="button button-ghost button-sm"
-                  type="button"
-                  :disabled="busy"
-                  @click="requestTestBinding(b.routeKey, b.routeKey)"
-                >
-                  测试
-                </button>
-                <button
-                  class="button button-danger button-sm"
-                  type="button"
-                  :disabled="busy"
-                  @click="removeBinding(b.routeKey)"
-                >
-                  解绑
+                <button class="button button-sm" type="button" :disabled="busy" @click="addCustomBinding">
+                  + 添加用途
                 </button>
               </div>
-            </article>
+            </div>
+          </template>
+          <div class="actions-row">
+            <button class="button button-ghost" type="button" @click="closeConfigModal">关闭</button>
+          </div>
+        </template>
 
-            <div v-if="appBindings.templates.length === 0" class="row" style="flex-wrap: wrap">
-              <input
-                v-model="customRouteKey"
-                style="flex: 1 1 160px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
-                placeholder="用途标识（如 app.notify）"
-              />
-              <select
-                v-model="customDirection"
-                style="padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+        <!-- Tab 2: Basic Settings & Token Rotation -->
+        <template v-else-if="configTab === 'basic'">
+          <form class="stack" @submit.prevent="saveBasicConfig">
+            <label class="field">
+              <span>应用名称</span>
+              <input v-model="editName" required placeholder="例如 NexSub 订阅管理" />
+            </label>
+
+            <label v-if="editKind === 'http'" class="field">
+              <span>应用回调地址（可选，末尾不要加 /inbound）</span>
+              <input v-model="editEndpoint" placeholder="仅发通知可留空；需要收消息或按钮回调时填写" />
+            </label>
+
+            <label v-if="editKind === 'service_binding'" class="field">
+              <span>Worker Binding 名称</span>
+              <input v-model="editBinding" placeholder="例如 NEXSUB_SERVICE" />
+            </label>
+
+            <div>
+              <button
+                type="button"
+                class="button button-ghost button-sm"
+                @click="showEditAdvanced = !showEditAdvanced"
               >
-                <option value="outbound">发送通知</option>
-                <option value="inbound">接收消息</option>
-                <option value="bidirectional">收发都要</option>
-              </select>
-              <select
-                v-model="customChatPick"
-                style="flex: 1 1 180px; min-width: 0; max-width: 100%; padding: 0.4rem 0.55rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                {{ showEditAdvanced ? "收起高级权限设置" : "展开高级权限设置（能力范围与用途白名单）" }}
+              </button>
+            </div>
+
+            <div v-if="showEditAdvanced" class="card-subtle stack">
+              <div class="field">
+                <span>允许的能力范围</span>
+                <div class="checkbox-grid">
+                  <label v-for="opt in ACTION_OPTIONS" :key="opt.value" class="checkbox-row">
+                    <input
+                      type="checkbox"
+                      :checked="editActions.includes(opt.value)"
+                      @change="toggleEditAction(opt.value)"
+                    />
+                    <span>{{ opt.label }}</span>
+                  </label>
+                </div>
+              </div>
+              <label class="field">
+                <span>允许使用的用途范围（逗号分隔，* 表示不限制）</span>
+                <input v-model="editRoutesText" placeholder="例如 * 或 nexsub.admin.dm" />
+              </label>
+            </div>
+
+            <div class="actions-row">
+              <button class="button" type="submit" :disabled="busy">保存基本设置</button>
+              <button class="button button-ghost" type="button" @click="closeConfigModal">关闭</button>
+            </div>
+          </form>
+
+          <div
+            v-if="configuringService.kind !== 'builtin'"
+            class="card-subtle stack"
+            style="margin-top: 0.25rem"
+          >
+            <strong style="font-size: 0.85rem">安全与凭据</strong>
+            <p class="notice">
+              如果外部应用的 API Token 疑似泄露，可在此轮换。轮换后旧令牌会立即失效。
+            </p>
+            <div>
+              <button
+                class="button button-warn button-sm"
+                type="button"
+                :disabled="busy"
+                @click="pendingRotateService = configuringService"
               >
-                <option value="">-- 选择收发位置 --</option>
-                <option v-for="c in businessChats" :key="c.id" :value="c.id">
-                  {{ chatDisplayName(c) }}
-                </option>
-              </select>
-              <button class="button button-sm" type="button" :disabled="busy" @click="addCustomBinding">
-                + 添加用途
+                轮换接入令牌
               </button>
             </div>
           </div>
         </template>
+
+        <!-- Tab 3: NexBridge Memos Config -->
+        <template v-else-if="configTab === 'memos'">
+          <div v-if="loadingMemosConfig" class="notice">正在加载 Memos 配置...</div>
+          <form v-else class="stack" @submit.prevent="saveMemosConfig(false)">
+            <p class="notice">
+              Token 使用加密存储于 D1；未填写时自动回退 Worker 环境变量。
+            </p>
+            <div v-if="memosConfig" class="card-subtle stack" style="gap: 0.3rem">
+              <div class="row">
+                <span class="notice">当前来源：</span>
+                <span
+                  class="badge"
+                  :class="memosConfig.source === 'none' ? 'badge-muted' : 'badge-ok'"
+                >
+                  {{
+                    memosConfig.source === "db"
+                      ? "后台加密配置"
+                      : memosConfig.source === "env"
+                        ? "Worker 环境变量"
+                        : "未配置"
+                  }}
+                </span>
+                <span v-if="memosConfig.memosTokenHint" class="notice">
+                  当前 Token：<code>{{ memosConfig.memosTokenHint }}</code>
+                </span>
+              </div>
+              <div v-if="memosConfig.warning" class="warn-box">{{ memosConfig.warning }}</div>
+            </div>
+
+            <label class="field">
+              <span>Memos 根地址（不要加 /api/v1）</span>
+              <input v-model="memosBaseUrlInput" placeholder="例如 https://memos.example.com" />
+            </label>
+
+            <label class="field">
+              <span>Memos Access Token（留空则保持当前 Token 不变）</span>
+              <input
+                v-model="memosTokenInput"
+                type="password"
+                autocomplete="off"
+                placeholder="粘贴 Memos 后台生成的 Access Token（无需 Bearer 前缀）"
+              />
+            </label>
+
+            <div class="actions-row">
+              <button class="button" type="submit" :disabled="savingMemosConfig">
+                {{ savingMemosConfig ? "保存中..." : "保存配置" }}
+              </button>
+              <button
+                class="button button-ghost"
+                type="button"
+                :disabled="testingMemos"
+                @click="testMemosConfig"
+              >
+                {{ testingMemos ? "测试中..." : "测试连通" }}
+              </button>
+              <button
+                v-if="memosConfig?.source === 'db' && memosConfig?.memosTokenConfigured"
+                class="button button-warn"
+                type="button"
+                :disabled="savingMemosConfig"
+                @click="saveMemosConfig(true)"
+              >
+                清除后台 Token
+              </button>
+              <button class="button button-ghost" type="button" @click="closeConfigModal">
+                关闭
+              </button>
+            </div>
+          </form>
+        </template>
       </div>
     </div>
 
-    <!-- Secondary confirmation modal before sending test message to group/channel -->
+    <!-- Create New App Modal -->
+    <div v-if="showCreateModal" class="modal-backdrop" @click.self="showCreateModal = false">
+      <div class="modal-dialog stack">
+        <h3 class="section-title">接入新应用</h3>
+        <form class="stack" @submit.prevent="createService">
+          <div class="stack" style="gap: 0.35rem">
+            <span class="notice">常用应用快捷选择（点一下自动填充，也可以直接在下方输入自定义名称）：</span>
+            <div class="actions-row">
+              <button
+                v-for="p in APP_PRESETS"
+                :key="p.key"
+                type="button"
+                class="button button-ghost button-sm"
+                @click="applyAppPreset(p)"
+              >
+                {{ p.name }}
+              </button>
+            </div>
+          </div>
+
+          <label class="field">
+            <span>应用名称</span>
+            <input v-model="name" required placeholder="例如 NexSub 订阅管理 / NexPOS 收银系统 / Muse 每日新闻" />
+          </label>
+
+          <label v-if="kind === 'http'" class="field">
+            <span>应用回调地址（可选）</span>
+            <input v-model="endpoint" placeholder="仅发通知可留空；需要收消息或按钮回调时填写（末尾不加 /inbound）" />
+          </label>
+
+          <div>
+            <button
+              type="button"
+              class="button button-ghost button-sm"
+              @click="showAdvancedAppOptions = !showAdvancedAppOptions"
+            >
+              {{ showAdvancedAppOptions ? "收起高级选项" : "展开高级选项（可选，默认已配好）" }}
+            </button>
+          </div>
+
+          <div v-if="showAdvancedAppOptions" class="card-subtle stack">
+            <div class="form-grid">
+              <label class="field">
+                <span>应用标识（留空自动生成）</span>
+                <input v-model="key" placeholder="留空由系统自动生成，如 app_a1b2c3d4" />
+              </label>
+              <label class="field">
+                <span>连接方式</span>
+                <select v-model="kind">
+                  <option value="http">HTTP 接口（外部应用，推荐）</option>
+                  <option value="service_binding">Cloudflare Worker 直连</option>
+                </select>
+              </label>
+            </div>
+            <label v-if="kind === 'service_binding'" class="field">
+              <span>Worker Binding 名称</span>
+              <input v-model="binding" placeholder="例如 NEXSUB_SERVICE" />
+            </label>
+
+            <div class="field">
+              <span>允许的能力范围（默认全开）</span>
+              <div class="checkbox-grid">
+                <label v-for="opt in ACTION_OPTIONS" :key="opt.value" class="checkbox-row">
+                  <input
+                    type="checkbox"
+                    :checked="selectedActions.includes(opt.value)"
+                    @change="toggleCreateAction(opt.value)"
+                  />
+                  <span>{{ opt.label }}</span>
+                </label>
+              </div>
+            </div>
+
+            <label class="field">
+              <span>允许使用的用途范围（默认 * 表示不限制）</span>
+              <input v-model="routesText" placeholder="例如 * 或 nexsub.admin.dm" />
+            </label>
+          </div>
+
+          <div class="actions-row">
+            <button class="button" type="submit" :disabled="busy">创建并生成接入凭据</button>
+            <button class="button button-ghost" type="button" @click="showCreateModal = false">
+              取消
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Confirm: Send test message to group/channel -->
     <div v-if="pendingTestConfirm" class="modal-backdrop" @click.self="pendingTestConfirm = null">
       <div class="modal-dialog stack">
         <h3 class="section-title">确认发送测试消息</h3>
@@ -1022,186 +1344,45 @@ onMounted(() => {
       </div>
     </div>
 
-    <div v-if="showModal" class="modal-backdrop" @click.self="showModal = false">
+    <!-- Confirm: Rotate API Token -->
+    <div v-if="pendingRotateService" class="modal-backdrop" @click.self="pendingRotateService = null">
       <div class="modal-dialog stack">
-        <h3 class="section-title">{{ editingService ? "编辑应用配置" : "接入新应用" }}</h3>
-        <form class="stack" @submit.prevent="submitService">
-          <div v-if="!editingService" class="stack" style="gap: 0.35rem">
-            <span class="notice">常用应用快捷选择（点一下自动填充，也可以直接在下方输入自定义名称）：</span>
-            <div class="actions-row">
-              <button
-                v-for="p in APP_PRESETS"
-                :key="p.key"
-                type="button"
-                class="button button-ghost button-sm"
-                @click="applyAppPreset(p)"
-              >
-                {{ p.name }}
-              </button>
-            </div>
-          </div>
-
-          <label class="field">
-            <span>应用名称</span>
-            <input v-model="name" required placeholder="例如 NexSub 订阅管理 / NexPOS 收银系统 / NexVia 路由系统" />
-          </label>
-
-          <label v-if="kind === 'http'" class="field">
-            <span>应用回调地址（可选）</span>
-            <input v-model="endpoint" placeholder="仅发通知可留空；需要收按钮回调时填外部 HTTPS 地址" />
-          </label>
-
-          <div>
-            <button
-              type="button"
-              class="button button-ghost button-sm"
-              @click="showAdvancedAppOptions = !showAdvancedAppOptions"
-            >
-              {{ showAdvancedAppOptions ? "收起高级选项" : "展开高级选项（可选，默认已配好）" }}
-            </button>
-          </div>
-
-          <div v-if="showAdvancedAppOptions" class="card-subtle stack">
-            <div class="form-grid">
-              <label class="field">
-                <span>应用标识（留空自动生成）</span>
-                <input
-                  v-model="key"
-                  :disabled="Boolean(editingService)"
-                  placeholder="留空由系统自动生成，如 app_a1b2c3d4"
-                />
-              </label>
-              <label class="field">
-                <span>连接方式</span>
-                <select v-model="kind" :disabled="Boolean(editingService)">
-                  <option value="http">HTTP 接口（外部应用，推荐）</option>
-                  <option value="service_binding">Cloudflare Worker 直连</option>
-                  <option v-if="editingService?.kind === 'builtin'" value="builtin">
-                    网关内置模块
-                  </option>
-                </select>
-              </label>
-            </div>
-            <label v-if="kind === 'service_binding'" class="field">
-              <span>Worker Binding 名称</span>
-              <input v-model="binding" placeholder="例如 NEXSUB_SERVICE" />
-            </label>
-
-            <div class="field">
-              <span>允许的能力范围（默认全开）</span>
-              <div class="checkbox-grid">
-                <label v-for="opt in ACTION_OPTIONS" :key="opt.value" class="checkbox-row">
-                  <input
-                    type="checkbox"
-                    :checked="selectedActions.includes(opt.value)"
-                    @change="toggleAction(opt.value)"
-                  />
-                  <span>{{ opt.label }}</span>
-                </label>
-              </div>
-            </div>
-
-            <label class="field">
-              <span>允许使用的用途范围（默认 * 表示不限制）</span>
-              <input v-model="routesText" placeholder="例如 * 或 nexsub.admin.dm" />
-            </label>
-          </div>
-
-          <div class="actions-row">
-            <button class="button" type="submit" :disabled="busy">
-              {{ editingService ? "保存修改" : "创建并生成接入凭据" }}
-            </button>
-            <button class="button button-ghost" type="button" @click="showModal = false">
-              取消
-            </button>
-          </div>
-        </form>
+        <h3 class="section-title">确认轮换接入令牌</h3>
+        <p class="notice">
+          确定要轮换应用 <strong>{{ pendingRotateService.displayName }}</strong>（<code>{{ pendingRotateService.serviceKey }}</code>）的 API Token 吗？
+        </p>
+        <div class="warn-box">
+          轮换后原令牌会<strong>立即失效</strong>，外部应用在更新为新令牌前将无法发送消息。
+        </div>
+        <div class="actions-row">
+          <button class="button button-warn" type="button" :disabled="busy" @click="executeRotateToken">
+            确认轮换令牌
+          </button>
+          <button class="button button-ghost" type="button" @click="pendingRotateService = null">
+            取消
+          </button>
+        </div>
       </div>
     </div>
 
-    <!-- NexBridge Memos Config Modal -->
-    <div v-if="showMemosModal" class="modal-backdrop" @click.self="showMemosModal = false">
+    <!-- Confirm: Delete App -->
+    <div v-if="pendingDeleteService" class="modal-backdrop" @click.self="pendingDeleteService = null">
       <div class="modal-dialog stack">
-        <div class="stack" style="gap: 0.25rem">
-          <h3 class="section-title">NexBridge · Memos 接口配置</h3>
-          <p class="notice">
-            Token 使用加密存储于 D1；未填写时自动回退 Worker 环境变量。
-          </p>
+        <h3 class="section-title">确认删除应用</h3>
+        <p class="notice">
+          确定要删除应用 <strong>{{ pendingDeleteService.displayName }}</strong>（<code>{{ pendingDeleteService.serviceKey }}</code>）吗？
+        </p>
+        <div class="warn-box">
+          删除后该应用的接入令牌会立即失效，并会同步清除其名下所有消息去向与旧按钮令牌；历史任务记录将保留供追溯，之后也可随时重建同名应用。
         </div>
-
-        <div v-if="loadingMemosConfig" class="notice">正在加载配置...</div>
-
-        <form v-else class="stack" @submit.prevent="saveMemosConfig(false)">
-          <div v-if="memosConfig" class="card-subtle stack" style="gap: 0.3rem">
-            <div class="row">
-              <span class="notice">当前来源：</span>
-              <span
-                class="badge"
-                :class="memosConfig.source === 'none' ? 'badge-muted' : 'badge-ok'"
-              >
-                {{
-                  memosConfig.source === "db"
-                    ? "后台加密配置"
-                    : memosConfig.source === "env"
-                      ? "Worker 环境变量"
-                      : "未配置"
-                }}
-              </span>
-              <span v-if="memosConfig.memosTokenHint" class="notice">
-                当前 Token：<code>{{ memosConfig.memosTokenHint }}</code>
-              </span>
-            </div>
-            <div v-if="memosConfig.warning" class="warn-box">{{ memosConfig.warning }}</div>
-          </div>
-
-          <label class="field">
-            <span>Memos 根地址（不要加 /api/v1）</span>
-            <input
-              v-model="memosBaseUrlInput"
-              placeholder="例如 https://memos.example.com"
-            />
-          </label>
-
-          <label class="field">
-            <span>Memos Access Token（留空则保持当前 Token 不变）</span>
-            <input
-              v-model="memosTokenInput"
-              type="password"
-              autocomplete="off"
-              placeholder="粘贴 Memos 后台生成的 Access Token（无需 Bearer 前缀）"
-            />
-          </label>
-
-          <div class="actions-row">
-            <button class="button" type="submit" :disabled="savingMemosConfig">
-              {{ savingMemosConfig ? "保存中..." : "保存配置" }}
-            </button>
-            <button
-              class="button button-ghost"
-              type="button"
-              :disabled="testingMemos"
-              @click="testMemosConfig"
-            >
-              {{ testingMemos ? "测试中..." : "测试连通" }}
-            </button>
-            <button
-              v-if="memosConfig?.source === 'db' && memosConfig?.memosTokenConfigured"
-              class="button button-warn"
-              type="button"
-              :disabled="savingMemosConfig"
-              @click="saveMemosConfig(true)"
-            >
-              清除后台 Token
-            </button>
-            <button
-              class="button button-ghost"
-              type="button"
-              @click="showMemosModal = false"
-            >
-              关闭
-            </button>
-          </div>
-        </form>
+        <div class="actions-row">
+          <button class="button button-danger" type="button" :disabled="busy" @click="executeDeleteService">
+            确认删除
+          </button>
+          <button class="button button-ghost" type="button" @click="pendingDeleteService = null">
+            取消
+          </button>
+        </div>
       </div>
     </div>
   </div>

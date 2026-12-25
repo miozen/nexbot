@@ -1470,6 +1470,67 @@ export function registerAdminRoutes(
     return c.json(successEnvelope({ apiToken: newToken }, requestId), 200);
   });
 
+  app.delete("/api/v1/services/:serviceKey", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c, { requireWritable: true });
+    if (!auth.ok) return auth.response;
+
+    const existing = await getServiceByKey(auth.db, c.req.param("serviceKey"));
+    if (!existing) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "应用不存在。", requestId);
+    }
+
+    if (existing.kind === "builtin") {
+      return jsonErrorResponse(
+        c,
+        400,
+        "BAD_INPUT",
+        "内置模块不允许删除，仅支持停用。",
+        requestId,
+      );
+    }
+
+    const routeCountRow = await auth.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM routes WHERE service_key = ?`)
+      .bind(existing.serviceKey)
+      .first<{ cnt: number }>();
+    const removedRoutesCount = routeCountRow?.cnt ?? 0;
+    const nowIso = new Date().toISOString();
+
+    await auth.db.batch([
+      auth.db
+        .prepare(`DELETE FROM routes WHERE service_key = ?`)
+        .bind(existing.serviceKey),
+      auth.db
+        .prepare(`DELETE FROM callback_tokens WHERE service_key = ?`)
+        .bind(existing.serviceKey),
+      auth.db
+        .prepare(`DELETE FROM services WHERE service_key = ?`)
+        .bind(existing.serviceKey),
+      prepareAuditStatement(auth.db, {
+        actor: "owner",
+        action: "service.delete",
+        entityType: "service",
+        entityId: existing.id,
+        summary: `删除应用 ${existing.displayName}（${existing.serviceKey}），同步清理 ${removedRoutesCount} 条消息去向及旧按钮令牌`,
+        requestId,
+        createdAt: nowIso,
+      }),
+    ]);
+
+    return c.json(
+      successEnvelope(
+        {
+          deleted: true,
+          serviceKey: existing.serviceKey,
+          removedRoutesCount,
+        },
+        requestId,
+      ),
+      200,
+    );
+  });
+
   // =========================================================================
   // 4.5 应用用途绑定 (/api/v1/apps/:serviceKey/bindings*)
   // =========================================================================
