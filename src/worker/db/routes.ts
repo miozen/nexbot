@@ -401,6 +401,48 @@ export async function getRouteByKey(
   return row ? mapRouteRow(row) : null;
 }
 
+export async function findOutboundRouteForServiceByChat(params: {
+  db: D1Database;
+  serviceKey: string;
+  targetChatId: string;
+  targetTopicId?: string | null;
+}): Promise<RouteRecord | null> {
+  const topicId = params.targetTopicId?.trim() || null;
+  if (topicId) {
+    const exact = await params.db
+      .prepare(
+        `SELECT * FROM routes
+         WHERE service_key = ?
+           AND target_chat_id = ?
+           AND target_topic_id = ?
+           AND is_enabled = 1
+           AND direction IN ('outbound', 'bidirectional')
+         ORDER BY priority ASC, created_at ASC
+         LIMIT 1`,
+      )
+      .bind(params.serviceKey, params.targetChatId.trim(), topicId)
+      .first<RouteRow>();
+    if (exact) return mapRouteRow(exact);
+  }
+
+  const row = await params.db
+    .prepare(
+      `SELECT * FROM routes
+       WHERE service_key = ?
+         AND target_chat_id = ?
+         AND is_enabled = 1
+         AND direction IN ('outbound', 'bidirectional')
+       ORDER BY
+         CASE WHEN target_topic_id IS NULL THEN 0 ELSE 1 END ASC,
+         priority ASC,
+         created_at ASC
+       LIMIT 1`,
+    )
+    .bind(params.serviceKey, params.targetChatId.trim())
+    .first<RouteRow>();
+  return row ? mapRouteRow(row) : null;
+}
+
 export async function listEnabledInboundRoutes(
   db: D1Database,
 ): Promise<RouteRecord[]> {

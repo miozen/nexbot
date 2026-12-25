@@ -369,5 +369,45 @@ describe("NB-03 Contract & Integration: /api/gw/v1/* Auth, Scope, Upsert Logical
     );
     expect(rDlOwn.status).toBe(200);
     expect(new TextDecoder().decode(await rDlOwn.arrayBuffer())).toBe("fake-img-bin");
+
+    // 9. Dispatch directly by targetChatId (matches bound route without manual routeKey suffix)
+    const rByChatOk = await app.fetch(
+      new Request("https://nexbot.local/api/gw/v1/messages/dispatch", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-NexBot-Service": "nexsub",
+          Authorization: `Bearer ${nexsub.apiToken}`,
+          "Idempotency-Key": "idem_by_chat_ok",
+        },
+        body: JSON.stringify({
+          targetChatId: "-100123456",
+          mode: "create",
+          content: { text: "直接按群 ID 派发成功" },
+        }),
+      }),
+      cfgEnv,
+    );
+    expect(rByChatOk.status).toBe(202);
+
+    // Unbound targetChatId must be rejected with 422 ROUTE_NOT_READY
+    const rByChatUnbound = await app.fetch(
+      new Request("https://nexbot.local/api/gw/v1/messages/dispatch", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-NexBot-Service": "nexsub",
+          Authorization: `Bearer ${nexsub.apiToken}`,
+          "Idempotency-Key": "idem_by_chat_unbound",
+        },
+        body: JSON.stringify({
+          targetChatId: "-100777666",
+          mode: "create",
+          content: { text: "未绑定群应被拦截" },
+        }),
+      }),
+      cfgEnv,
+    );
+    expect(rByChatUnbound.status).toBe(422);
   });
 });

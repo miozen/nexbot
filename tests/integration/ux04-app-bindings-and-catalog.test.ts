@@ -207,5 +207,52 @@ describe("UX-04 Integration: App Catalog Bindings, Conflict Guard & Test Endpoin
       cfgEnv,
     );
     expect(delCar.status).toBe(200);
+
+    // 8. Builtin module cannot be deleted
+    const delBuiltin = await app.fetch(
+      new Request("https://nexbot.example/api/v1/services/nexbridge_builtin", {
+        method: "DELETE",
+        headers: authHeaders,
+      }),
+      cfgEnv,
+    );
+    expect(delBuiltin.status).toBe(400);
+
+    // 9. Re-bind a route under nexsub, then delete nexsub -> cascades routes & allows recreating nexsub
+    await app.fetch(
+      new Request("https://nexbot.example/api/v1/apps/nexsub/bindings/nexsub.admin.dm", {
+        method: "PUT",
+        headers: authHeaders,
+        body: JSON.stringify({ targetChatId: "777001" }),
+      }),
+      cfgEnv,
+    );
+    const delNexsub = await app.fetch(
+      new Request("https://nexbot.example/api/v1/services/nexsub", {
+        method: "DELETE",
+        headers: authHeaders,
+      }),
+      cfgEnv,
+    );
+    expect(delNexsub.status).toBe(200);
+    const delNexsubJson = (await delNexsub.json()) as {
+      data: { deleted: boolean; removedRoutesCount: number };
+    };
+    expect(delNexsubJson.data.deleted).toBe(true);
+    expect(delNexsubJson.data.removedRoutesCount).toBe(1);
+
+    const recreateNexsub = await app.fetch(
+      new Request("https://nexbot.example/api/v1/services", {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          serviceKey: "nexsub",
+          displayName: "NexSub 订阅管理（重建）",
+          kind: "http",
+        }),
+      }),
+      cfgEnv,
+    );
+    expect(recreateNexsub.status).toBe(201);
   });
 });
