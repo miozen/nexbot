@@ -23,12 +23,20 @@ export interface SwitchPrecheckItem {
   detail: string;
 }
 
+export interface AffectedPrivateTopicRoute {
+  id: string;
+  routeKey: string;
+  serviceKey: string;
+  targetTopicId: string;
+}
+
 export interface BotSwitchPrecheckResult {
   canSwitch: boolean;
   targetBot: BotSummary;
   currentBot: BotSummary | null;
   pendingJobsOnCurrentBot: number;
   unknownJobsOnCurrentBot: number;
+  affectedPrivateTopicRoutes: AffectedPrivateTopicRoute[];
   checks: SwitchPrecheckItem[];
 }
 
@@ -139,28 +147,53 @@ export async function runBotSwitchPrecheck(params: {
     }
   }
 
-  // 2. Private topics support (warning / blocking if active routes require private topics)
-  const privateTopicRouteCount = await params.db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM routes
-       WHERE is_enabled = 1 AND target_topic_id IS NOT NULL AND target_topic_id <> ''`,
-    )
-    .first<{ cnt: number }>();
-  const usesTopics = (privateTopicRouteCount?.cnt ?? 0) > 0;
+  // 2. Private topics support + affected admin private-topic routes list (UX-01 Defect #4)
+  const adminChatId = installRes.installation?.adminPrivateChatId ?? null;
+  const affectedRows = adminChatId
+    ? await params.db
+        .prepare(
+          `SELECT id, route_key, service_key, target_topic_id
+           FROM routes
+           WHERE is_enabled = 1
+             AND target_chat_id = ?
+             AND target_topic_id IS NOT NULL
+             AND target_topic_id <> ''
+           ORDER BY priority ASC`,
+        )
+        .bind(adminChatId)
+        .all<{
+          id: string;
+          route_key: string;
+          service_key: string;
+          target_topic_id: string;
+        }>()
+    : { results: [] };
+
+  const affectedPrivateTopicRoutes: AffectedPrivateTopicRoute[] =
+    affectedRows.results.map((r) => ({
+      id: r.id,
+      routeKey: r.route_key,
+      serviceKey: r.service_key,
+      targetTopicId: r.target_topic_id,
+    }));
+
+  const usesTopics = affectedPrivateTopicRoutes.length > 0;
+  const affectedListText = affectedPrivateTopicRoutes
+    .map((r) => r.routeKey)
+    .join("、");
   checks.push({
     key: "private_topics",
-    label: "私聊话题模式（Threaded Mode）支持",
+    label: "私聊话题模式（Threaded Mode）与受影响用途",
     severity: usesTopics ? "warning" : "info",
     passed: hasTopicsEnabled || !usesTopics,
-    detail: hasTopicsEnabled
-      ? "目标机器人已开启私聊话题模式（has_topics_enabled=true）。"
-      : usesTopics
-        ? "当前存在依赖话题 ID 的启用路由，但目标机器人尚未在 @BotFather 开启 Threaded Mode（切换后私聊话题将降级）。"
-        : "目标机器人未开启私聊话题，当前无启用话题路由。",
+    detail: usesTopics
+      ? `${hasTopicsEnabled ? "目标机器人已开启私聊话题。" : "目标机器人未开启私聊话题。"}以下绑定到管理员私聊话题的用途切换后将标记为「需重新选择位置」，不会静默误发：${affectedListText}`
+      : hasTopicsEnabled
+        ? "目标机器人已开启私聊话题模式（has_topics_enabled=true）。"
+        : "目标机器人未开启私聊话题，当前无绑定管理员私聊话题的用途。",
   });
 
   // 3. Admin DM reachability (blocking if admin_private_chat_id is bound)
-  const adminChatId = installRes.installation?.adminPrivateChatId ?? null;
   if (!adminChatId) {
     checks.push({
       key: "admin_dm_reachable",
@@ -281,6 +314,7 @@ export async function runBotSwitchPrecheck(params: {
       currentBot,
       pendingJobsOnCurrentBot,
       unknownJobsOnCurrentBot,
+      affectedPrivateTopicRoutes,
       checks,
     },
   };
@@ -357,7 +391,7 @@ export async function executeGlobalBotSwitch(params: {
 
   const resultState = params.isRollback ? "rolled_back" : "succeeded";
 
-  await params.db.batch([
+  const switchStmts: D1PreparedStatement[] = [
     params.db
       .prepare(
         `UPDATE bots SET status = 'standby', updated_at = ? WHERE status = 'active' AND id <> ?`,
@@ -371,6 +405,22 @@ export async function executeGlobalBotSwitch(params: {
         `UPDATE installation SET active_bot_id = ?, updated_at = ? WHERE id = 1`,
       )
       .bind(precheck.targetBot.id, nowIso),
+  ];
+
+  // UX-01 Defect #4: Invalidate old-bot private-topic routes so they return ROUTE_NOT_READY instead of silently misrouting
+  for (const affected of precheck.affectedPrivateTopicRoutes) {
+    switchStmts.push(
+      params.db
+        .prepare(
+          `UPDATE routes
+           SET target_chat_id = NULL, target_topic_id = NULL, updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(nowIso, affected.id),
+    );
+  }
+
+  switchStmts.push(
     params.db
       .prepare(
         `INSERT INTO bot_switch_logs (id, from_bot_id, to_bot_id, precheck_json, result, note, created_at)
@@ -390,11 +440,13 @@ export async function executeGlobalBotSwitch(params: {
       action: params.isRollback ? "bot.switch.rollback" : "bot.switch.execute",
       entityType: "bot",
       entityId: precheck.targetBot.id,
-      summary: `${params.isRollback ? "回滚" : "手动切换"}主用机器人：${precheck.currentBot?.botKey ?? "none"} -> ${precheck.targetBot.botKey}`,
+      summary: `${params.isRollback ? "回滚" : "手动切换"}主用机器人：${precheck.currentBot?.botKey ?? "none"} -> ${precheck.targetBot.botKey}${precheck.affectedPrivateTopicRoutes.length > 0 ? `（${precheck.affectedPrivateTopicRoutes.length} 条私聊话题去向已标记需重选）` : ""}`,
       requestId: params.requestId,
       createdAt: nowIso,
     }),
-  ]);
+  );
+
+  await params.db.batch(switchStmts);
 
   return { ok: true, switchLogId: logId, precheck };
 }

@@ -151,6 +151,7 @@ export interface NormalizedInboundEvent {
   } | null;
   message: {
     messageId: string;
+    replyToMessageId?: string | null;
     text: string;
     command: string | null;
     commandArgs: string;

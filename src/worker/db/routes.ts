@@ -266,6 +266,50 @@ export async function migrateGroupChatId(params: {
   ]);
 }
 
+export async function validateRouteConfiguration(params: {
+  db: D1Database;
+  serviceKey: string;
+  direction: RouteDirection;
+  targetChatId: string | null;
+  commandPatterns: string[];
+}): Promise<{ ok: true } | { ok: false; message: string }> {
+  const cleanServiceKey = params.serviceKey.trim().toLowerCase();
+  const svcRow = await params.db
+    .prepare(`SELECT 1 AS hit FROM services WHERE service_key = ? LIMIT 1`)
+    .bind(cleanServiceKey)
+    .first<{ hit: number }>();
+  if (!svcRow) {
+    return {
+      ok: false,
+      message: `归属应用「${cleanServiceKey || "空"}」不存在，请先在「应用」中创建或选择已有应用。`,
+    };
+  }
+
+  const hasTarget = Boolean(params.targetChatId?.trim());
+  if (
+    (params.direction === "outbound" || params.direction === "bidirectional") &&
+    !hasTarget
+  ) {
+    return {
+      ok: false,
+      message: "发送类消息去向必须选择目标收发位置。",
+    };
+  }
+
+  if (
+    params.direction === "inbound" &&
+    !hasTarget &&
+    params.commandPatterns.length === 0
+  ) {
+    return {
+      ok: false,
+      message: "仅接收消息且未指定收发位置时，必须填写至少一个触发命令。",
+    };
+  }
+
+  return { ok: true };
+}
+
 export async function createRoute(params: {
   db: D1Database;
   routeKey: string;
@@ -285,6 +329,22 @@ export async function createRoute(params: {
     throw new Error("routeKey 格式无效（2–64 位字母、数字、点、连字符或下划线）。");
   }
 
+  const normalizedCommands = (params.commandPatterns ?? [])
+    .map((c) => c.trim().toLowerCase().replace(/^\//, ""))
+    .filter(Boolean);
+  const cleanTargetChatId = params.targetChatId?.trim() || null;
+
+  const check = await validateRouteConfiguration({
+    db: params.db,
+    serviceKey: params.serviceKey,
+    direction: params.direction,
+    targetChatId: cleanTargetChatId,
+    commandPatterns: normalizedCommands,
+  });
+  if (!check.ok) {
+    throw new Error(check.message);
+  }
+
   const id = `rte_${crypto.randomUUID().slice(0, 12)}`;
   const nowIso = new Date().toISOString();
 
@@ -302,13 +362,9 @@ export async function createRoute(params: {
         cleanRouteKey,
         params.serviceKey.trim().toLowerCase(),
         params.direction,
-        params.targetChatId?.trim() || null,
+        cleanTargetChatId,
         params.targetTopicId?.trim() || null,
-        JSON.stringify(
-          (params.commandPatterns ?? []).map((c) =>
-            c.trim().toLowerCase().replace(/^\//, ""),
-          ),
-        ),
+        JSON.stringify(normalizedCommands),
         params.accessPolicy ?? "admin_only",
         JSON.stringify((params.allowlistTgIds ?? []).map((x) => x.trim())),
         params.priority ?? 100,
@@ -377,30 +433,52 @@ export async function listSubscribedRoutesForChat(
 }
 
 /**
- * Level 5: Exact (chat_id, topic_id) route matching.
- * Never guesses by topic title or user-supplied text.
+ * Level 5: Select the best matching route for (chat_id, topic_id) without shadowing
+ * sibling command routes in the same chat/topic (UX-01 Defect #3).
+ * Topic-level routes always take precedence over chat-level routes.
  */
+export function selectBestChatTopicRoute(params: {
+  routes: RouteRecord[];
+  chatId: string;
+  topicId: string | null;
+  command: string | null;
+}): RouteRecord | null {
+  const cleanCmd = params.command?.trim().toLowerCase().replace(/^\//, "") || null;
+
+  const pickFromCandidates = (candidates: RouteRecord[]): RouteRecord | null => {
+    if (candidates.length === 0) return null;
+    if (cleanCmd) {
+      const cmdMatch = candidates.find((r) => r.commandPatterns.includes(cleanCmd));
+      if (cmdMatch) return cmdMatch;
+      return candidates.find((r) => r.commandPatterns.length === 0) ?? null;
+    }
+    return candidates.find((r) => r.commandPatterns.length === 0) ?? null;
+  };
+
+  // Tier 1: Exact chat + exact topic candidates
+  if (params.topicId) {
+    const topicCandidates = params.routes.filter(
+      (r) => r.targetChatId === params.chatId && r.targetTopicId === params.topicId,
+    );
+    const hit = pickFromCandidates(topicCandidates);
+    if (hit) return hit;
+  }
+
+  // Tier 2: Chat-level candidates (no specific topic)
+  const chatCandidates = params.routes.filter(
+    (r) =>
+      r.targetChatId === params.chatId &&
+      (r.targetTopicId === null || r.targetTopicId === ""),
+  );
+  return pickFromCandidates(chatCandidates);
+}
+
 export function matchExactChatTopicRoute(
   routes: RouteRecord[],
   chatId: string,
   topicId: string | null,
 ): RouteRecord | null {
-  // First pass: exact chat + exact topic match
-  if (topicId) {
-    const topicHit = routes.find(
-      (r) => r.targetChatId === chatId && r.targetTopicId === topicId,
-    );
-    if (topicHit) return topicHit;
-  }
-
-  // Second pass: chat-level route (no specific topic required)
-  return (
-    routes.find(
-      (r) =>
-        r.targetChatId === chatId &&
-        (r.targetTopicId === null || r.targetTopicId === ""),
-    ) ?? null
-  );
+  return selectBestChatTopicRoute({ routes, chatId, topicId, command: null });
 }
 
 /**

@@ -209,6 +209,12 @@ export function normalizeTelegramUpdate(params: {
       "message_thread_id" in msg && msg.message_thread_id
         ? String(msg.message_thread_id)
         : null;
+    const replyToMessageId =
+      "reply_to_message" in msg &&
+      msg.reply_to_message &&
+      typeof msg.reply_to_message.message_id === "number"
+        ? String(msg.reply_to_message.message_id)
+        : null;
 
     let eventType: InboundEventType = "message";
     if (migrateToChatId || migrateFromChatId) {
@@ -244,6 +250,7 @@ export function normalizeTelegramUpdate(params: {
         : null,
       message: {
         messageId: String(msg.message_id),
+        replyToMessageId,
         text: rawText,
         command: commandToken,
         commandArgs,

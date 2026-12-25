@@ -5,7 +5,7 @@
 
 APP_ENV=development
 APP_VERSION=0.1.0
-EXPECTED_SCHEMA_VERSION=5
+EXPECTED_SCHEMA_VERSION=6
 
 # Required: Independent stable key (>=32 random characters) for encrypting bot tokens & webhook secrets
 # NEXBOT_CREDENTIALS_KEY=replace-with-random-secret-at-least-32-characters-long

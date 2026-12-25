@@ -3,7 +3,9 @@ import { escapeTelegramHtml } from "../../domain/telegram/formatting";
 import type { BotSummary, NormalizedInboundEvent } from "../../shared/api";
 import {
   checkAndIncrementRateLimit,
+  clearPrivateContactAdminTopic,
   getPrivateContactByVisitor,
+  recordContactRelayMessage,
   upsertPrivateContact,
   type PrivateContactRecord,
 } from "../db/contacts";
@@ -14,13 +16,26 @@ import type { TelegramApiClient } from "../telegram/client";
 const VISITOR_WELCOME_MESSAGE =
   "您好，您正在通过 NexBot 联系管理员。您发送的文字、图片、文件和语音将由机器人转达给管理员，管理员的回复也会通过本机器人发送给您。";
 
+function isTopicNotFoundError(description: string): boolean {
+  const lower = description.toLowerCase();
+  return (
+    lower.includes("message thread not found") ||
+    lower.includes("topic_deleted") ||
+    lower.includes("topic not found") ||
+    lower.includes("thread not found")
+  );
+}
+
 async function relayMessagePayload(params: {
   client: TelegramApiClient;
   targetChatId: string;
   targetTopicId?: string | null;
   event: NormalizedInboundEvent;
   prefixHtml?: string;
-}): Promise<{ ok: true } | { ok: false; errorCode?: number; description: string }> {
+}): Promise<
+  | { ok: true; sentMessageId: string | null }
+  | { ok: false; errorCode?: number; description: string }
+> {
   const msg = params.event.message;
   if (!msg) {
     return { ok: false, description: "无可转发的消息内容。" };
@@ -41,7 +56,7 @@ async function relayMessagePayload(params: {
         parseMode: params.prefixHtml ? "HTML" : null,
       });
       return res.ok
-        ? { ok: true }
+        ? { ok: true, sentMessageId: String(res.result.message_id) }
         : { ok: false, errorCode: res.errorCode, description: res.description };
     }
 
@@ -53,7 +68,7 @@ async function relayMessagePayload(params: {
         caption,
       });
       return res.ok
-        ? { ok: true }
+        ? { ok: true, sentMessageId: String(res.result.message_id) }
         : { ok: false, errorCode: res.errorCode, description: res.description };
     }
 
@@ -65,14 +80,17 @@ async function relayMessagePayload(params: {
         caption,
       });
       return res.ok
-        ? { ok: true }
+        ? { ok: true, sentMessageId: String(res.result.message_id) }
         : { ok: false, errorCode: res.errorCode, description: res.description };
     }
   }
 
   const text = msg.text?.trim();
   if (!text) {
-    return { ok: false, description: "暂不支持转发此类型消息，请发送文字、图片、文件或语音。" };
+    return {
+      ok: false,
+      description: "暂不支持转发此类型消息，请发送文字、图片、文件或语音。",
+    };
   }
 
   const res = await params.client.sendMessage({
@@ -85,8 +103,68 @@ async function relayMessagePayload(params: {
   });
 
   return res.ok
-    ? { ok: true }
+    ? { ok: true, sentMessageId: String(res.result.message_id) }
     : { ok: false, errorCode: res.errorCode, description: res.description };
+}
+
+async function createVisitorTopicAndCard(params: {
+  db: D1Database;
+  bot: BotSummary;
+  client: TelegramApiClient;
+  adminPrivateChatId: string;
+  visitorTgUserId: string;
+  visitorUsername: string | null;
+  displayName: string;
+}): Promise<string | null> {
+  let adminTopicId: string | null = null;
+  const topicTitle = `联络 · ${params.displayName} (#${params.visitorTgUserId.slice(-4)})`;
+  const topicRes = await params.client.createForumTopic({
+    chatId: params.adminPrivateChatId,
+    name: topicTitle,
+  });
+  if (topicRes.ok && topicRes.result.message_thread_id) {
+    adminTopicId = String(topicRes.result.message_thread_id);
+    await upsertChatTarget({
+      db: params.db,
+      botId: params.bot.id,
+      chatId: params.adminPrivateChatId,
+      topicId: adminTopicId,
+      chatType: "private_topic",
+      title: "管理员私聊",
+      topicTitle,
+    });
+  }
+
+  await upsertPrivateContact({
+    db: params.db,
+    botId: params.bot.id,
+    visitorTgUserId: params.visitorTgUserId,
+    visitorUsername: params.visitorUsername,
+    visitorDisplayName: params.displayName,
+    adminTopicId,
+  });
+
+  const userMeta = params.visitorUsername
+    ? `${escapeTelegramHtml(params.displayName)} (@${escapeTelegramHtml(params.visitorUsername)})`
+    : escapeTelegramHtml(params.displayName);
+  const cardHint = adminTopicId
+    ? "直接在此话题回复即可通过机器人转达给访客。"
+    : "请使用 Telegram「回复」功能回复下方转达消息以回信给访客。";
+  const cardRes = await params.client.sendMessage({
+    chatId: params.adminPrivateChatId,
+    topicId: adminTopicId,
+    text: `📩 <b>新访客联络</b>\n访客：${userMeta}\nID：<code>${escapeTelegramHtml(params.visitorTgUserId)}</code>\n${cardHint}`,
+    parseMode: "HTML",
+  });
+  if (cardRes.ok && !adminTopicId) {
+    await recordContactRelayMessage({
+      db: params.db,
+      botId: params.bot.id,
+      adminMessageId: String(cardRes.result.message_id),
+      visitorTgUserId: params.visitorTgUserId,
+    });
+  }
+  return adminTopicId;
 }
 
 /**
@@ -119,7 +197,6 @@ export async function handleVisitorToAdminContact(params: {
 
   const existing = await getPrivateContactByVisitor(db, bot.id, actor.tgUserId);
   if (existing?.isBlocked) {
-    // Blocked visitors are silently ignored without leaking any internal state
     return { status: "ignored", purgeSensitiveText: true };
   }
 
@@ -174,43 +251,14 @@ export async function handleVisitorToAdminContact(params: {
         parseMode: null,
       });
     }
-
-    // Create dedicated forum topic in admin private chat when supported
-    const topicTitle = `联络 · ${displayName} (#${actor.tgUserId.slice(-4)})`;
-    const topicRes = await client.createForumTopic({
-      chatId: installation.adminPrivateChatId,
-      name: topicTitle,
-    });
-    if (topicRes.ok && topicRes.result.message_thread_id) {
-      adminTopicId = String(topicRes.result.message_thread_id);
-      await upsertChatTarget({
-        db,
-        botId: bot.id,
-        chatId: installation.adminPrivateChatId,
-        topicId: adminTopicId,
-        chatType: "private_topic",
-        title: "管理员私聊",
-        topicTitle,
-      });
-    }
-
-    await upsertPrivateContact({
+    adminTopicId = await createVisitorTopicAndCard({
       db,
-      botId: bot.id,
+      bot,
+      client,
+      adminPrivateChatId: installation.adminPrivateChatId,
       visitorTgUserId: actor.tgUserId,
       visitorUsername: actor.tgUsername,
-      visitorDisplayName: displayName,
-      adminTopicId,
-    });
-
-    const userMeta = actor.tgUsername
-      ? `${escapeTelegramHtml(displayName)} (@${escapeTelegramHtml(actor.tgUsername)})`
-      : escapeTelegramHtml(displayName);
-    await client.sendMessage({
-      chatId: installation.adminPrivateChatId,
-      topicId: adminTopicId,
-      text: `📩 <b>新访客联络</b>\n访客：${userMeta}\nID：<code>${escapeTelegramHtml(actor.tgUserId)}</code>\n直接在此话题回复即可通过机器人转达给访客。`,
-      parseMode: "HTML",
+      displayName,
     });
   } else {
     await upsertPrivateContact({
@@ -223,7 +271,6 @@ export async function handleVisitorToAdminContact(params: {
     });
   }
 
-  // If visitor only sent /start or /contact on first greeting without extra body, welcome is enough
   if (
     event.eventType === "command" &&
     (event.message?.command === "start" || event.message?.command === "contact") &&
@@ -233,7 +280,7 @@ export async function handleVisitorToAdminContact(params: {
     return { status: "done", purgeSensitiveText: true };
   }
 
-  const relayRes = await relayMessagePayload({
+  let relayRes = await relayMessagePayload({
     client,
     targetChatId: installation.adminPrivateChatId,
     targetTopicId: adminTopicId,
@@ -243,7 +290,38 @@ export async function handleVisitorToAdminContact(params: {
       : `<b>[访客 ${escapeTelegramHtml(displayName)} #${escapeTelegramHtml(actor.tgUserId.slice(-4))}]</b>`,
   });
 
-  if (!relayRes.ok) {
+  // UX-01 Defect #2: If topic was deleted by admin, clear admin_topic_id, recreate topic & retry ONCE
+  if (!relayRes.ok && adminTopicId && isTopicNotFoundError(relayRes.description)) {
+    await clearPrivateContactAdminTopic(db, bot.id, actor.tgUserId);
+    adminTopicId = await createVisitorTopicAndCard({
+      db,
+      bot,
+      client,
+      adminPrivateChatId: installation.adminPrivateChatId,
+      visitorTgUserId: actor.tgUserId,
+      visitorUsername: actor.tgUsername,
+      displayName,
+    });
+    relayRes = await relayMessagePayload({
+      client,
+      targetChatId: installation.adminPrivateChatId,
+      targetTopicId: adminTopicId,
+      event,
+      prefixHtml: adminTopicId
+        ? undefined
+        : `<b>[访客 ${escapeTelegramHtml(displayName)} #${escapeTelegramHtml(actor.tgUserId.slice(-4))}]</b>`,
+    });
+  }
+
+  if (relayRes.ok && relayRes.sentMessageId) {
+    // UX-01 Defect #1: Record (bot_id, admin_message_id -> visitor_tg_user_id) for no-topic reply routing
+    await recordContactRelayMessage({
+      db,
+      botId: bot.id,
+      adminMessageId: relayRes.sentMessageId,
+      visitorTgUserId: actor.tgUserId,
+    });
+  } else if (!relayRes.ok) {
     await client.sendMessage({
       chatId: chat.chatId,
       text: "消息暂未能转达给管理员，请稍后重试或发送文字、图片、文件、语音。",
@@ -255,7 +333,8 @@ export async function handleVisitorToAdminContact(params: {
 }
 
 /**
- * Level 4: Admin reply inside a visitor's dedicated contact topic -> relay back to visitor.
+ * Level 4: Admin reply inside a visitor's dedicated contact topic (or via reply-to-message in no-topic DM)
+ * -> relay back to visitor.
  */
 export async function handleAdminTopicToVisitorRelay(params: {
   db: D1Database;

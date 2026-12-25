@@ -31,6 +31,7 @@ import {
 import {
   createRoute,
   upsertChatTarget,
+  validateRouteConfiguration,
   type ChatTargetType,
   type RouteAccessPolicy,
   type RouteDirection,
@@ -867,9 +868,57 @@ export function registerAdminRoutes(
     const auth = await requireAdminAuth(c, { requireWritable: true });
     if (!auth.ok) return auth.response;
 
+    const chatIdParam = c.req.param("id");
+    const chatRow = await auth.db
+      .prepare(`SELECT id, chat_id, topic_id FROM chat_targets WHERE id = ? LIMIT 1`)
+      .bind(chatIdParam)
+      .first<{ id: string; chat_id: string; topic_id: string | null }>();
+
+    if (!chatRow) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "收发位置不存在。", requestId);
+    }
+
+    // UX-01 Defect #5: Block deleting a chat target still referenced by any route
+    const refs = chatRow.topic_id
+      ? await auth.db
+          .prepare(
+            `SELECT id, route_key, service_key FROM routes
+             WHERE target_chat_id = ? AND target_topic_id = ?`,
+          )
+          .bind(chatRow.chat_id, chatRow.topic_id)
+          .all<{ id: string; route_key: string; service_key: string }>()
+      : await auth.db
+          .prepare(
+            `SELECT id, route_key, service_key FROM routes
+             WHERE target_chat_id = ?`,
+          )
+          .bind(chatRow.chat_id)
+          .all<{ id: string; route_key: string; service_key: string }>();
+
+    if (refs.results.length > 0) {
+      const refList = refs.results.map((r) => r.route_key).join("、");
+      return c.json(
+        {
+          ok: false,
+          error: {
+            code: "CONFLICT",
+            message: `该收发位置正被以下消息去向引用，请先解绑后再删除：${refList}`,
+            retryable: false,
+            requestId,
+            referencingRoutes: refs.results.map((r) => ({
+              id: r.id,
+              routeKey: r.route_key,
+              serviceKey: r.service_key,
+            })),
+          },
+        },
+        409,
+      );
+    }
+
     await auth.db
       .prepare(`DELETE FROM chat_targets WHERE id = ?`)
-      .bind(c.req.param("id"))
+      .bind(chatIdParam)
       .run();
     return c.json(successEnvelope({ deleted: true }, requestId), 200);
   });
@@ -1216,6 +1265,31 @@ export function registerAdminRoutes(
       return jsonErrorResponse(c, 404, "NOT_FOUND", "路由不存在。", requestId);
     }
 
+    const nextTargetChatId =
+      body.targetChatId !== undefined
+        ? (body.targetChatId?.trim() || null)
+        : (existing.target_chat_id as string | null);
+    const nextTargetTopicId =
+      body.targetTopicId !== undefined
+        ? (body.targetTopicId?.trim() || null)
+        : (existing.target_topic_id as string | null);
+    const nextCommands = body.commandPatterns
+      ? body.commandPatterns
+          .map((p) => p.trim().toLowerCase().replace(/^\//, ""))
+          .filter(Boolean)
+      : (JSON.parse(String(existing.command_patterns_json ?? "[]")) as string[]);
+
+    const validation = await validateRouteConfiguration({
+      db: auth.db,
+      serviceKey: String(existing.service_key),
+      direction: existing.direction as RouteDirection,
+      targetChatId: nextTargetChatId,
+      commandPatterns: nextCommands,
+    });
+    if (!validation.ok) {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", validation.message, requestId);
+    }
+
     const nowIso = new Date().toISOString();
     await auth.db
       .prepare(
@@ -1231,17 +1305,9 @@ export function registerAdminRoutes(
          WHERE id = ?`,
       )
       .bind(
-        body.targetChatId !== undefined
-          ? body.targetChatId
-          : (existing.target_chat_id as string | null),
-        body.targetTopicId !== undefined
-          ? body.targetTopicId
-          : (existing.target_topic_id as string | null),
-        body.commandPatterns
-          ? JSON.stringify(
-              body.commandPatterns.map((p) => p.trim().toLowerCase().replace(/^\//, "")),
-            )
-          : (existing.command_patterns_json as string),
+        nextTargetChatId,
+        nextTargetTopicId,
+        JSON.stringify(nextCommands),
         body.accessPolicy ?? (existing.access_policy as string),
         body.allowlistTgIds
           ? JSON.stringify(body.allowlistTgIds)
