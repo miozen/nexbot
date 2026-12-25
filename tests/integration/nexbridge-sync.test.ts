@@ -13,6 +13,11 @@ import {
   NEXBRIDGE_ROUTE_PUBLIC_CHANNEL,
   NEXBRIDGE_SERVICE_KEY,
 } from "../../src/worker/modules/nexbridge/handler";
+import {
+  resolveNexBridgeMemosConfig,
+  saveNexBridgeMemosConfig,
+} from "../../src/worker/modules/nexbridge/config";
+import { testMemosConnection } from "../../src/worker/modules/nexbridge/memos";
 import { processDeliveryOutbox } from "../../src/worker/outbox/engine";
 import type { TelegramTransport } from "../../src/worker/telegram/client";
 
@@ -55,7 +60,7 @@ describe("NB-05 Equivalence Integration: Built-in NexBridge Sync, Multi-Photo, T
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "6",
+      EXPECTED_SCHEMA_VERSION: "7",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
       MEMOS_BASE_URL: "https://memos.example.test",
       MEMOS_TOKEN: "synthetic-memos-token-nb05",
@@ -289,5 +294,166 @@ describe("NB-05 Equivalence Integration: Built-in NexBridge Sync, Multi-Photo, T
     // Memos createMemo count MUST remain 1 (zero duplicate note!)
     const memoCreatesAfter = memosCalls.filter((c) => c.url.endsWith("/api/v1/memos"));
     expect(memoCreatesAfter.length).toBe(1);
+  });
+
+  it("prevents duplicate keyboards on concurrent multi-photo media_group, reuses tag tokens without new D1 inserts, and encrypts admin-managed Memos config", async () => {
+    await applyD1Migrations(testEnv.DB, testEnv.TEST_MIGRATIONS);
+    const cfgEnv: TestEnv = {
+      ...testEnv,
+      APP_ENV: "test",
+      EXPECTED_SCHEMA_VERSION: "7",
+      NEXBOT_CREDENTIALS_KEY: CRED_KEY,
+      MEDIA_GROUP_SETTLE_MS: "25",
+    };
+
+    await registerBot({
+      db: cfgEnv.DB,
+      env: cfgEnv,
+      botKey: "main",
+      displayName: "Main Bot",
+      role: "primary",
+      botToken: "111222333:AAFakeMainBotTokenForNexBridgeTests02",
+      webhookSecret: WEBHOOK_SECRET,
+      activate: true,
+      requestId: "nb_bot_2",
+    });
+
+    await cfgEnv.DB.prepare(
+      `UPDATE installation SET admin_tg_user_id = '777001', admin_private_chat_id = '777001' WHERE id = 1`,
+    ).run();
+
+    await createRoute({
+      db: cfgEnv.DB,
+      routeKey: "nexbridge.inbox",
+      serviceKey: NEXBRIDGE_SERVICE_KEY,
+      direction: "inbound",
+      targetChatId: "777001",
+      targetTopicId: "888",
+      accessPolicy: "admin_only",
+      requestId: "r_nb_in_2",
+    });
+
+    let msgSeq = 600;
+    let sendMsgCount = 0;
+    const transport: TelegramTransport = {
+      async callMethod(_token, method) {
+        if (method === "sendMessage") sendMsgCount += 1;
+        msgSeq += 1;
+        return { httpStatus: 200, json: { ok: true, result: { message_id: msgSeq } } };
+      },
+    };
+
+    const app = createApp({ transport });
+
+    // 1. Fire 3 photos in the same media_group concurrently -> MUST send strictly ONE control message
+    await Promise.all([
+      postWebhook(app, cfgEnv, {
+        update_id: 601,
+        message: {
+          message_id: 21,
+          date: 1735000010,
+          message_thread_id: 888,
+          media_group_id: "mg_concurrent",
+          chat: { id: 777001, type: "private" },
+          from: { id: 777001, is_bot: false, first_name: "Owner" },
+          caption: "三图并发测试",
+          photo: [{ file_id: "f1", file_unique_id: "u1", width: 100, height: 100 }],
+        },
+      }),
+      postWebhook(app, cfgEnv, {
+        update_id: 602,
+        message: {
+          message_id: 22,
+          date: 1735000010,
+          message_thread_id: 888,
+          media_group_id: "mg_concurrent",
+          chat: { id: 777001, type: "private" },
+          from: { id: 777001, is_bot: false, first_name: "Owner" },
+          photo: [{ file_id: "f2", file_unique_id: "u2", width: 100, height: 100 }],
+        },
+      }),
+      postWebhook(app, cfgEnv, {
+        update_id: 603,
+        message: {
+          message_id: 23,
+          date: 1735000010,
+          message_thread_id: 888,
+          media_group_id: "mg_concurrent",
+          chat: { id: 777001, type: "private" },
+          from: { id: 777001, is_bot: false, first_name: "Owner" },
+          photo: [{ file_id: "f3", file_unique_id: "u3", width: 100, height: 100 }],
+        },
+      }),
+    ]);
+
+    expect(sendMsgCount).toBe(1);
+
+    // 2. Verify exactly 14 tokens issued once, and toggling a tag issues 0 new tokens
+    const beforeTokens = await cfgEnv.DB.prepare(
+      `SELECT token, action, payload_json, bound_message_id FROM callback_tokens WHERE service_key = ?`,
+    )
+      .bind(NEXBRIDGE_SERVICE_KEY)
+      .all<{ token: string; action: string; payload_json: string; bound_message_id: string }>();
+    expect(beforeTokens.results.length).toBe(14);
+
+    const tag0 = beforeTokens.results.find(
+      (t) => t.action === "nb_tag" && JSON.parse(t.payload_json).tagIndex === 0,
+    );
+    expect(tag0).toBeDefined();
+
+    await postWebhook(app, cfgEnv, {
+      update_id: 604,
+      callback_query: {
+        id: "cbq_fast_tag",
+        from: { id: 777001, is_bot: false, first_name: "Owner" },
+        data: tag0!.token,
+        message: {
+          message_id: Number(tag0!.bound_message_id),
+          message_thread_id: 888,
+          date: 1735000011,
+          chat: { id: 777001, type: "private" },
+        },
+      },
+    });
+
+    const afterCount = await cfgEnv.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM callback_tokens WHERE service_key = ?`,
+    )
+      .bind(NEXBRIDGE_SERVICE_KEY)
+      .first<{ cnt: number }>();
+    expect(afterCount?.cnt).toBe(14);
+
+    // 3. Admin-managed encrypted Memos config stored in D1 (no plaintext) & connectivity check
+    const rawToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.synthetic-memos-secret";
+    const saved = await saveNexBridgeMemosConfig({
+      db: cfgEnv.DB,
+      env: cfgEnv,
+      memosBaseUrl: "https://memos.admin.test/api/v1/",
+      memosToken: `Bearer ${rawToken}`,
+      requestId: "req_memos_save",
+    });
+    expect(saved.source).toBe("db");
+    expect(saved.baseUrl).toBe("https://memos.admin.test");
+    expect(saved.token).toBe(rawToken);
+
+    const rawRow = await cfgEnv.DB.prepare(
+      `SELECT memos_token_enc FROM nb_module_config WHERE id = 1`,
+    ).first<{ memos_token_enc: string }>();
+    expect(rawRow?.memos_token_enc.startsWith("v2:")).toBe(true);
+    expect(rawRow?.memos_token_enc).not.toContain(rawToken);
+
+    const resolved = await resolveNexBridgeMemosConfig(cfgEnv.DB, cfgEnv);
+    expect(resolved.token).toBe(rawToken);
+
+    const conn = await testMemosConnection({
+      baseUrl: resolved.baseUrl!,
+      token: resolved.token!,
+      serviceFetch: async (url, init) => {
+        expect(String(url)).toBe("https://memos.admin.test/api/v1/memos?pageSize=1");
+        expect((init?.headers as Record<string, string>)?.Authorization).toBe(`Bearer ${rawToken}`);
+        return new Response(JSON.stringify({ memos: [] }), { status: 200 });
+      },
+    });
+    expect(conn.ok).toBe(true);
   });
 });

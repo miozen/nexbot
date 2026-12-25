@@ -2,7 +2,8 @@ import type { InlineKeyboardMarkup } from "grammy/types";
 import type { BotSummary, NormalizedInboundEvent } from "../../../shared/api";
 import {
   bindCallbackTokensToMessage,
-  issueCallbackToken,
+  issueCallbackTokensBatch,
+  type BatchCallbackTokenItem,
   type CallbackTokenRecord,
 } from "../../db/callbacks";
 import { createDeliveryJob, getDeliveryJobWithTargets } from "../../db/outbox";
@@ -21,12 +22,16 @@ import type { TelegramApiClient, TelegramTransport } from "../../telegram/client
 import { dispatchRichTelegramMessage } from "../../telegram/media";
 import { createMemosNoteWithAttachments } from "./memos";
 import {
+  claimNexBridgeControlMessage,
+  CONTROL_MSG_CLAIMING,
   getNexBridgeSession,
   getNexBridgeSyncJobByDeliveryId,
   recordNexBridgeSyncJob,
+  releaseNexBridgeControlMessageClaim,
   setNexBridgeControlMessageId,
   toggleNexBridgeSessionTag,
   upsertNexBridgeSessionMessage,
+  type NexBridgeKeyboardTokens,
 } from "./store";
 import {
   composeNexBridgeContent,
@@ -40,8 +45,59 @@ export const NEXBRIDGE_ROUTE_PUBLIC_CHANNEL = "nexbridge.channel.public";
 export const NEXBRIDGE_ROUTE_PRIVATE_CHANNEL = "nexbridge.channel.private";
 
 const TAG_COLUMNS = 3;
+const DEFAULT_MEDIA_GROUP_SETTLE_MS = 800;
 
-async function buildNexBridgeControlKeyboard(params: {
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getMediaGroupSettleMs(env: WorkerBindings): number {
+  if (env.MEDIA_GROUP_SETTLE_MS !== undefined && env.MEDIA_GROUP_SETTLE_MS !== "") {
+    const parsed = Number(env.MEDIA_GROUP_SETTLE_MS);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  if (env.APP_ENV === "test") return 0;
+  return DEFAULT_MEDIA_GROUP_SETTLE_MS;
+}
+
+function renderNexBridgeControlPayload(params: {
+  selectedTags: number[];
+  mediaCount: number;
+  tokens: NexBridgeKeyboardTokens;
+}): {
+  text: string;
+  replyMarkup: InlineKeyboardMarkup;
+} {
+  const selectedSet = new Set(params.selectedTags);
+  const rows: Array<Array<{ text: string; callbackData: string }>> = [];
+
+  for (let offset = 0; offset < NEXBRIDGE_BUILTIN_TAGS.length; offset += TAG_COLUMNS) {
+    const slice = NEXBRIDGE_BUILTIN_TAGS.slice(offset, offset + TAG_COLUMNS);
+    rows.push(
+      slice.map((tag) => ({
+        text: selectedSet.has(tag.index) ? `✅ ${tag.name}` : `⬜ ${tag.name}`,
+        callbackData: params.tokens.tags[String(tag.index)] ?? "",
+      })),
+    );
+  }
+
+  rows.push([
+    { text: "🌟 公开同步 (Public)", callbackData: params.tokens.pub },
+    { text: "🔒 私有存档 (Private)", callbackData: params.tokens.prv },
+  ]);
+
+  const mediaLabel =
+    params.mediaCount > 0 ? `（已收集 ${params.mediaCount} 张图片）` : "";
+  const tagsLabel =
+    params.selectedTags.length > 0
+      ? formatNexBridgeSelectedTags(params.selectedTags)
+      : "无";
+
+  const text = `📦 资源已暂存${mediaLabel}\n已选标签：${tagsLabel}\n\n点击下方标签可多选或取消，选好后直接点击同步模式：`;
+  return { text, replyMarkup: buildInlineKeyboardMarkup(rows)! };
+}
+
+async function issueNexBridgeKeyboardTokens(params: {
   db: D1Database;
   botId: string;
   chatId: string;
@@ -50,47 +106,23 @@ async function buildNexBridgeControlKeyboard(params: {
   actorTgUserId: string;
   runtimeEpoch: number;
   sessionId: string;
-  selectedTags: number[];
-  mediaCount: number;
-}): Promise<{
-  text: string;
-  replyMarkup: InlineKeyboardMarkup;
-  issuedTokens: string[];
-}> {
-  const selectedSet = new Set(params.selectedTags);
-  const issuedTokens: string[] = [];
-  const rows: Array<Array<{ text: string; callbackData: string }>> = [];
+}): Promise<{ tokens: NexBridgeKeyboardTokens; allTokens: string[] }> {
+  const items: BatchCallbackTokenItem[] = NEXBRIDGE_BUILTIN_TAGS.map((tag) => ({
+    serviceKey: NEXBRIDGE_SERVICE_KEY,
+    botId: params.botId,
+    action: "nb_tag",
+    payload: { sessionId: params.sessionId, tagIndex: tag.index },
+    boundChatId: params.chatId,
+    boundTopicId: params.topicId,
+    boundMessageId: params.messageId,
+    boundActorTgUserId: params.actorTgUserId,
+    singleUse: false,
+    runtimeEpoch: params.runtimeEpoch,
+    expiresInSeconds: 24 * 3600,
+  }));
 
-  for (let offset = 0; offset < NEXBRIDGE_BUILTIN_TAGS.length; offset += TAG_COLUMNS) {
-    const slice = NEXBRIDGE_BUILTIN_TAGS.slice(offset, offset + TAG_COLUMNS);
-    const kbRow: Array<{ text: string; callbackData: string }> = [];
-    for (const tag of slice) {
-      const token = await issueCallbackToken({
-        db: params.db,
-        serviceKey: NEXBRIDGE_SERVICE_KEY,
-        botId: params.botId,
-        action: "nb_tag",
-        payload: { sessionId: params.sessionId, tagIndex: tag.index },
-        boundChatId: params.chatId,
-        boundTopicId: params.topicId,
-        boundMessageId: params.messageId,
-        boundActorTgUserId: params.actorTgUserId,
-        singleUse: false,
-        runtimeEpoch: params.runtimeEpoch,
-        expiresInSeconds: 24 * 3600,
-      });
-      issuedTokens.push(token);
-      kbRow.push({
-        text: selectedSet.has(tag.index) ? `✅ ${tag.name}` : `⬜ ${tag.name}`,
-        callbackData: token,
-      });
-    }
-    rows.push(kbRow);
-  }
-
-  const [pubToken, prvToken] = await Promise.all([
-    issueCallbackToken({
-      db: params.db,
+  items.push(
+    {
       serviceKey: NEXBRIDGE_SERVICE_KEY,
       botId: params.botId,
       action: "nb_publish",
@@ -102,9 +134,8 @@ async function buildNexBridgeControlKeyboard(params: {
       singleUse: true,
       runtimeEpoch: params.runtimeEpoch,
       expiresInSeconds: 24 * 3600,
-    }),
-    issueCallbackToken({
-      db: params.db,
+    },
+    {
       serviceKey: NEXBRIDGE_SERVICE_KEY,
       botId: params.botId,
       action: "nb_publish",
@@ -116,25 +147,21 @@ async function buildNexBridgeControlKeyboard(params: {
       singleUse: true,
       runtimeEpoch: params.runtimeEpoch,
       expiresInSeconds: 24 * 3600,
-    }),
-  ]);
-  issuedTokens.push(pubToken, prvToken);
+    },
+  );
 
-  rows.push([
-    { text: "🌟 公开同步 (Public)", callbackData: pubToken },
-    { text: "🔒 私有存档 (Private)", callbackData: prvToken },
-  ]);
-
-  const mediaLabel =
-    params.mediaCount > 0 ? `（已收集 ${params.mediaCount} 张图片）` : "";
-  const tagsLabel =
-    params.selectedTags.length > 0
-      ? formatNexBridgeSelectedTags(params.selectedTags)
-      : "无";
-
-  const text = `📦 资源已暂存${mediaLabel}\n已选标签：${tagsLabel}\n\n点击下方标签可多选或取消，选好后直接点击同步模式：`;
-  const replyMarkup = buildInlineKeyboardMarkup(rows)!;
-  return { text, replyMarkup, issuedTokens };
+  // Issue all 14 callback tokens in ONE D1 batch roundtrip
+  const issued = await issueCallbackTokensBatch(params.db, items);
+  const tagMap: Record<string, string> = {};
+  for (let i = 0; i < NEXBRIDGE_BUILTIN_TAGS.length; i += 1) {
+    tagMap[String(NEXBRIDGE_BUILTIN_TAGS[i]!.index)] = issued[i]!;
+  }
+  const pub = issued[NEXBRIDGE_BUILTIN_TAGS.length]!;
+  const prv = issued[NEXBRIDGE_BUILTIN_TAGS.length + 1]!;
+  return {
+    tokens: { tags: tagMap, pub, prv },
+    allTokens: issued,
+  };
 }
 
 /**
@@ -186,33 +213,45 @@ export async function handleNexBridgeInbound(params: {
       }
 
       const tag = getNexBridgeTagByIndex(tagIndex);
-      await client.answerCallbackQuery({
-        callbackQueryId: event.callback.callbackQueryId,
-        text: toggleRes.added
-          ? `已选择 ${tag?.hashtag ?? ""}`
-          : `已取消 ${tag?.hashtag ?? ""}`,
-      });
+      let tokens = toggleRes.session.keyboardTokens;
+      if (!tokens) {
+        // Fallback only for legacy sessions created before migration 0007
+        const issued = await issueNexBridgeKeyboardTokens({
+          db,
+          botId: bot.id,
+          chatId,
+          topicId,
+          messageId,
+          actorTgUserId: actorId,
+          runtimeEpoch,
+          sessionId,
+        });
+        tokens = issued.tokens;
+        await setNexBridgeControlMessageId(db, sessionId, messageId, tokens);
+      }
 
-      const kb = await buildNexBridgeControlKeyboard({
-        db,
-        botId: bot.id,
-        chatId,
-        topicId,
-        messageId,
-        actorTgUserId: actorId,
-        runtimeEpoch,
-        sessionId,
+      const kb = renderNexBridgeControlPayload({
         selectedTags: toggleRes.session.selectedTags,
         mediaCount: toggleRes.session.mediaCount,
+        tokens,
       });
 
-      await client.editMessageText({
-        chatId,
-        messageId,
-        text: kb.text,
-        parseMode: null,
-        replyMarkup: kb.replyMarkup,
-      });
+      // Parallelize toast acknowledgement and inline keyboard update for instant feedback
+      await Promise.all([
+        client.answerCallbackQuery({
+          callbackQueryId: event.callback.callbackQueryId,
+          text: toggleRes.added
+            ? `已选择 ${tag?.hashtag ?? ""}`
+            : `已取消 ${tag?.hashtag ?? ""}`,
+        }),
+        client.editMessageText({
+          chatId,
+          messageId,
+          text: kb.text,
+          parseMode: null,
+          replyMarkup: kb.replyMarkup,
+        }),
+      ]);
       return { status: "done" };
     }
 
@@ -323,7 +362,7 @@ export async function handleNexBridgeInbound(params: {
     : `${bot.id}:${event.chat.chatId}:${event.chat.topicId ?? ""}:single_${event.message.messageId}`;
   const settleToken = isMediaGroup ? crypto.randomUUID().slice(0, 12) : null;
 
-  const session = await upsertNexBridgeSessionMessage({
+  await upsertNexBridgeSessionMessage({
     db,
     sessionId,
     botId: bot.id,
@@ -336,44 +375,86 @@ export async function handleNexBridgeInbound(params: {
     mediaSettleToken: settleToken,
   });
 
-  const kb = await buildNexBridgeControlKeyboard({
-    db,
-    botId: bot.id,
-    chatId: event.chat.chatId,
-    topicId: event.chat.topicId,
-    messageId: session.controlMessageId,
-    actorTgUserId: event.actor.tgUserId,
-    runtimeEpoch,
-    sessionId: session.sessionId,
-    selectedTags: session.selectedTags,
-    mediaCount: session.mediaCount,
-  });
+  // Debounce multi-photo media_group so only the last arriving item sends/refreshes the keyboard
+  if (isMediaGroup) {
+    const settleMs = getMediaGroupSettleMs(env);
+    if (settleMs > 0) {
+      await sleep(settleMs);
+    }
+  }
+
+  const session = await getNexBridgeSession(db, sessionId);
+  if (!session) return { status: "done" };
+  if (isMediaGroup && settleToken && session.mediaSettleToken !== settleToken) {
+    return { status: "done" };
+  }
 
   if (!session.controlMessageId) {
-    const sent = await client.sendMessage({
-      chatId: event.chat.chatId,
-      topicId: event.chat.topicId,
-      text: kb.text,
-      parseMode: null,
-      replyMarkup: kb.replyMarkup,
-    });
-    if (sent.ok) {
-      const ctrlId = String(sent.result.message_id);
-      await Promise.all([
-        setNexBridgeControlMessageId(db, session.sessionId, ctrlId),
-        bindCallbackTokensToMessage({
+    // Atomic claim prevents concurrent webhooks from sending duplicate tag keyboards
+    const claimed = await claimNexBridgeControlMessage(db, session.sessionId);
+    if (claimed) {
+      try {
+        const issued = await issueNexBridgeKeyboardTokens({
           db,
-          tokens: kb.issuedTokens,
+          botId: bot.id,
           chatId: event.chat.chatId,
           topicId: event.chat.topicId,
-          messageId: ctrlId,
-        }),
-      ]);
+          messageId: null,
+          actorTgUserId: event.actor.tgUserId,
+          runtimeEpoch,
+          sessionId: session.sessionId,
+        });
+        const kb = renderNexBridgeControlPayload({
+          selectedTags: session.selectedTags,
+          mediaCount: session.mediaCount,
+          tokens: issued.tokens,
+        });
+        const sent = await client.sendMessage({
+          chatId: event.chat.chatId,
+          topicId: event.chat.topicId,
+          text: kb.text,
+          parseMode: null,
+          replyMarkup: kb.replyMarkup,
+        });
+        if (sent.ok) {
+          const ctrlId = String(sent.result.message_id);
+          await Promise.all([
+            setNexBridgeControlMessageId(db, session.sessionId, ctrlId, issued.tokens),
+            bindCallbackTokensToMessage({
+              db,
+              tokens: issued.allTokens,
+              chatId: event.chat.chatId,
+              topicId: event.chat.topicId,
+              messageId: ctrlId,
+            }),
+          ]);
+        } else {
+          await releaseNexBridgeControlMessageClaim(db, session.sessionId);
+        }
+      } catch (err) {
+        await releaseNexBridgeControlMessageClaim(db, session.sessionId);
+        throw err;
+      }
+      return { status: "done" };
     }
-  } else {
+  }
+
+  // Refresh existing control message (e.g. late-arriving album photo) reusing existing tokens
+  const latest = await getNexBridgeSession(db, sessionId);
+  if (
+    latest &&
+    latest.controlMessageId &&
+    latest.controlMessageId !== CONTROL_MSG_CLAIMING &&
+    latest.keyboardTokens
+  ) {
+    const kb = renderNexBridgeControlPayload({
+      selectedTags: latest.selectedTags,
+      mediaCount: latest.mediaCount,
+      tokens: latest.keyboardTokens,
+    });
     await client.editMessageText({
       chatId: event.chat.chatId,
-      messageId: session.controlMessageId,
+      messageId: latest.controlMessageId,
       text: kb.text,
       parseMode: null,
       replyMarkup: kb.replyMarkup,
@@ -451,6 +532,7 @@ export function createNexBridgeTargetExecutor(params: {
 
     if (target.target_type === "memos") {
       const memosRes = await createMemosNoteWithAttachments({
+        db,
         env,
         client,
         content: finalContent,

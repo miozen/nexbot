@@ -120,6 +120,72 @@ export async function issueCallbackToken(params: {
   return token;
 }
 
+export interface BatchCallbackTokenItem {
+  serviceKey: string;
+  botId: string;
+  action: string;
+  payload: Record<string, unknown>;
+  boundChatId?: string | null;
+  boundTopicId?: string | null;
+  boundMessageId?: string | null;
+  boundActorTgUserId?: string | null;
+  singleUse?: boolean;
+  runtimeEpoch: number;
+  expiresInSeconds?: number;
+}
+
+/**
+ * Issue multiple opaque callback tokens in a single D1 batch roundtrip.
+ */
+export async function issueCallbackTokensBatch(
+  db: D1Database,
+  items: BatchCallbackTokenItem[],
+  now: Date = new Date(),
+): Promise<string[]> {
+  if (items.length === 0) return [];
+  const nowIso = now.toISOString();
+  const tokens: string[] = [];
+  const stmts: D1PreparedStatement[] = [];
+
+  for (const item of items) {
+    const ttl = Math.max(
+      60,
+      Math.min(item.expiresInSeconds ?? DEFAULT_CALLBACK_TTL_SECONDS, 90 * 24 * 3600),
+    );
+    const expiresAt = new Date(now.getTime() + ttl * 1000).toISOString();
+    const token = `cb_${generateRandomHex(16)}`;
+    tokens.push(token);
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO callback_tokens (
+             token, service_key, bot_id, action, payload_json,
+             bound_chat_id, bound_topic_id, bound_message_id, bound_actor_tg_user_id,
+             single_use, runtime_epoch, expires_at, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          token,
+          item.serviceKey,
+          item.botId,
+          item.action,
+          JSON.stringify(item.payload),
+          item.boundChatId ?? null,
+          item.boundTopicId ?? null,
+          item.boundMessageId ?? null,
+          item.boundActorTgUserId ?? null,
+          item.singleUse ? 1 : 0,
+          item.runtimeEpoch,
+          expiresAt,
+          nowIso,
+        ),
+    );
+  }
+
+  await db.batch(stmts);
+  return tokens;
+}
+
 /**
  * Bind previously issued callback tokens to the actual sent Telegram message_id
  * so callbacks cannot be replayed from a forged or unrelated message.

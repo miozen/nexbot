@@ -4,6 +4,12 @@ import {
   toggleNexBridgeTagIndex,
 } from "./tags";
 
+export interface NexBridgeKeyboardTokens {
+  tags: Record<string, string>;
+  pub: string;
+  prv: string;
+}
+
 export interface NexBridgeSessionRecord {
   sessionId: string;
   botId: string;
@@ -12,6 +18,7 @@ export interface NexBridgeSessionRecord {
   actorTgUserId: string;
   sourceMessageId: string;
   controlMessageId: string | null;
+  keyboardTokens: NexBridgeKeyboardTokens | null;
   content: string;
   selectedTags: number[];
   mediaSettleToken: string | null;
@@ -40,6 +47,7 @@ interface SessionRow {
   actor_tg_user_id: string;
   source_message_id: string;
   control_message_id: string | null;
+  keyboard_tokens_json: string | null;
   content: string;
   selected_tags_json: string;
   media_settle_token: string | null;
@@ -130,6 +138,17 @@ export async function getNexBridgeSession(
 
   if (!row) return null;
   const fileIds = mediaRows.results.map((r) => r.file_id);
+  let keyboardTokens: NexBridgeKeyboardTokens | null = null;
+  if (row.keyboard_tokens_json) {
+    try {
+      const parsed = JSON.parse(row.keyboard_tokens_json) as NexBridgeKeyboardTokens;
+      if (parsed && parsed.tags && typeof parsed.pub === "string" && typeof parsed.prv === "string") {
+        keyboardTokens = parsed;
+      }
+    } catch {
+      keyboardTokens = null;
+    }
+  }
   return {
     sessionId: row.session_id,
     botId: row.bot_id,
@@ -138,6 +157,7 @@ export async function getNexBridgeSession(
     actorTgUserId: row.actor_tg_user_id,
     sourceMessageId: row.source_message_id,
     controlMessageId: row.control_message_id,
+    keyboardTokens,
     content: row.content,
     selectedTags: parseNexBridgeSelectedTags(row.selected_tags_json),
     mediaSettleToken: row.media_settle_token,
@@ -148,11 +168,63 @@ export async function getNexBridgeSession(
   };
 }
 
+export const CONTROL_MSG_CLAIMING = "__claiming__";
+
+/**
+ * Atomically claim the right to send the initial control message for a session.
+ * Prevents concurrent media_group webhooks from sending duplicate tag keyboards.
+ */
+export async function claimNexBridgeControlMessage(
+  db: D1Database,
+  sessionId: string,
+): Promise<boolean> {
+  const res = await db
+    .prepare(
+      `UPDATE nb_sync_sessions
+       SET control_message_id = ?, updated_at = ?
+       WHERE session_id = ? AND control_message_id IS NULL`,
+    )
+    .bind(CONTROL_MSG_CLAIMING, new Date().toISOString(), sessionId)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export async function releaseNexBridgeControlMessageClaim(
+  db: D1Database,
+  sessionId: string,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE nb_sync_sessions
+       SET control_message_id = NULL, updated_at = ?
+       WHERE session_id = ? AND control_message_id = ?`,
+    )
+    .bind(new Date().toISOString(), sessionId, CONTROL_MSG_CLAIMING)
+    .run();
+}
+
 export async function setNexBridgeControlMessageId(
   db: D1Database,
   sessionId: string,
   controlMessageId: string,
+  keyboardTokens?: NexBridgeKeyboardTokens | null,
 ): Promise<void> {
+  if (keyboardTokens) {
+    await db
+      .prepare(
+        `UPDATE nb_sync_sessions
+         SET control_message_id = ?, keyboard_tokens_json = ?, updated_at = ?
+         WHERE session_id = ?`,
+      )
+      .bind(
+        controlMessageId,
+        JSON.stringify(keyboardTokens),
+        new Date().toISOString(),
+        sessionId,
+      )
+      .run();
+    return;
+  }
   await db
     .prepare(
       `UPDATE nb_sync_sessions SET control_message_id = ?, updated_at = ? WHERE session_id = ?`,
