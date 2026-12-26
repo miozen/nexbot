@@ -27,6 +27,7 @@ export interface ChatTargetRecord {
   botCanSend: boolean;
   botCanPin: boolean;
   isActive: boolean;
+  autoDeleteHours: number | null;
   lastSeenAt: string;
   createdAt: string;
   updatedAt: string;
@@ -60,6 +61,7 @@ interface ChatTargetRow {
   bot_can_send: number;
   bot_can_pin: number;
   is_active: number;
+  auto_delete_hours?: number | null;
   last_seen_at: string;
   created_at: string;
   updated_at: string;
@@ -107,6 +109,7 @@ function mapChatTargetRow(row: ChatTargetRow): ChatTargetRecord {
     botCanSend: row.bot_can_send === 1,
     botCanPin: row.bot_can_pin === 1,
     isActive: row.is_active === 1,
+    autoDeleteHours: row.auto_delete_hours ?? null,
     lastSeenAt: row.last_seen_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

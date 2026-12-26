@@ -60,7 +60,7 @@ describe("NB-05 Equivalence Integration: Built-in NexBridge Sync, Multi-Photo, T
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "8",
+      EXPECTED_SCHEMA_VERSION: "9",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
       MEMOS_BASE_URL: "https://memos.example.test",
       MEMOS_TOKEN: "synthetic-memos-token-nb05",
@@ -301,7 +301,7 @@ describe("NB-05 Equivalence Integration: Built-in NexBridge Sync, Multi-Photo, T
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "8",
+      EXPECTED_SCHEMA_VERSION: "9",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
       MEDIA_GROUP_SETTLE_MS: "25",
     };

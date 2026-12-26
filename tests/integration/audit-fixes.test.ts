@@ -48,7 +48,7 @@ describe("Code Audit Regression Fixes", () => {
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "8",
+      EXPECTED_SCHEMA_VERSION: "9",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
       MEMOS_BASE_URL: "https://memos.example.test",
       MEMOS_TOKEN: "synthetic-memos-token-audit",
@@ -212,7 +212,7 @@ describe("Code Audit Regression Fixes", () => {
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "8",
+      EXPECTED_SCHEMA_VERSION: "9",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
     };
 
@@ -359,7 +359,7 @@ describe("Code Audit Regression Fixes", () => {
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "8",
+      EXPECTED_SCHEMA_VERSION: "9",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
       ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET,
       ADMIN_RECOVERY_SECRET: RECOVERY_SECRET,

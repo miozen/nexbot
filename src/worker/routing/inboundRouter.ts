@@ -28,6 +28,7 @@ import {
   upsertChatTarget,
 } from "../db/routes";
 import { getServiceByKey } from "../db/services";
+import { trackMessagesIfConfigured } from "../db/trackedMessages";
 import type { WorkerBindings } from "../env";
 import {
   dispatchInboundEventToService,
@@ -76,6 +77,15 @@ export function createDefaultInboundRouter(params: {
       botToken: creds.botToken,
       baseUrl: env.TELEGRAM_API_BASE_URL,
       transport,
+      onMessagesSent: async ({ chatId, topicId, messageIds }) => {
+        await trackMessagesIfConfigured({
+          db,
+          botId: creds.bot.id,
+          chatId,
+          topicId,
+          messageIds,
+        });
+      },
     });
 
     const isAdmin =

@@ -15,6 +15,7 @@ import {
 } from "../db/installation";
 import { cleanupExpiredEphemeralMedia } from "../db/media";
 import { cleanupExpiredDeliveryJobs } from "../db/outbox";
+import { processDueTrackedMessageDeletions } from "../db/trackedMessages";
 import { cleanupExpiredNexBridgeSessions } from "../modules/nexbridge/store";
 import { resolveRuntimeConfig, type WorkerBindings } from "../env";
 import type { TelegramTransport } from "../telegram/client";
@@ -233,6 +234,12 @@ export async function runScheduledMaintenanceCycle(params: {
           db,
           graceDays: 7,
           limit: 100,
+          now,
+        }),
+        processDueTrackedMessageDeletions({
+          db,
+          env: params.env,
+          transport: params.transport,
           now,
         }),
       ]);

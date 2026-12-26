@@ -13,6 +13,7 @@ interface ChatRow {
   bot_can_send: number;
   bot_can_pin: number;
   is_active: number;
+  auto_delete_hours?: number | null;
   last_seen_at: string;
   source?: "business" | "visitor_contact";
   visitor_display_name?: string | null;
@@ -37,6 +38,7 @@ const editTopicId = ref("");
 const editChatType = ref<"private" | "private_topic" | "group" | "supergroup" | "channel">("channel");
 const editTitle = ref("");
 const editTopicTitle = ref("");
+const editAutoDeleteHours = ref<string>("");
 
 function chatTypeLabel(chatType: string): string {
   if (chatType === "private_topic") return "私聊话题";
@@ -130,21 +132,54 @@ function openEditModal(chat: ChatRow): void {
   ) as typeof editChatType.value;
   editTitle.value = chat.title || "";
   editTopicTitle.value = chat.topic_title || "";
+  editAutoDeleteHours.value =
+    chat.auto_delete_hours != null ? String(chat.auto_delete_hours) : "";
+}
+
+async function updateAutoDeleteHours(chat: ChatRow, rawValue: string): Promise<void> {
+  const autoDeleteHours = rawValue === "" ? null : Number.parseInt(rawValue, 10);
+  busy.value = true;
+  try {
+    await apiRequest(`/api/v1/chats/${chat.id}`, {
+      method: "PATCH",
+      body: { autoDeleteHours },
+    });
+    emit(
+      "notify",
+      "ok",
+      autoDeleteHours === null
+        ? "已改为永久保留，并清空该话题的待清理记录。"
+        : `已设置自动清理：${autoDeleteHours} 小时后删除新消息。`,
+    );
+    await load();
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "更新自动清理设置失败");
+    await load();
+  } finally {
+    busy.value = false;
+  }
 }
 
 async function saveEdit(): Promise<void> {
   if (!editingChat.value) return;
   busy.value = true;
   try {
+    const payload: Record<string, unknown> = {
+      chatId: editChatId.value.trim(),
+      topicId: editTopicId.value.trim() || null,
+      chatType: editChatType.value,
+      title: editTitle.value,
+      topicTitle: editTopicTitle.value,
+    };
+    if (editingChat.value.source !== "visitor_contact") {
+      payload.autoDeleteHours =
+        editAutoDeleteHours.value === ""
+          ? null
+          : Number.parseInt(editAutoDeleteHours.value, 10);
+    }
     await apiRequest(`/api/v1/chats/${editingChat.value.id}`, {
       method: "PATCH",
-      body: {
-        chatId: editChatId.value.trim(),
-        topicId: editTopicId.value.trim() || null,
-        chatType: editChatType.value,
-        title: editTitle.value,
-        topicTitle: editTopicTitle.value,
-      },
+      body: payload,
     });
     editingChat.value = null;
     emit("notify", "ok", "已更新收发位置配置。");
@@ -248,6 +283,10 @@ onMounted(() => {
         </button>
       </div>
 
+      <p class="notice">
+        自动清理说明：到期后将删除该话题内发出和收到的消息（同步失败或尚未点同步的内容同样会删）；经网关置顶的消息不删，群组话题需机器人具备删除消息权限。
+      </p>
+
       <p v-if="filteredChats.length === 0" class="notice">暂无收发位置记录。</p>
       <div v-else class="table-wrap">
         <table class="data-table">
@@ -256,6 +295,7 @@ onMounted(() => {
               <th>类型与来源</th>
               <th>名称 / 话题</th>
               <th>位置编号</th>
+              <th>自动清理</th>
               <th>发送权限</th>
               <th>操作</th>
             </tr>
@@ -284,6 +324,21 @@ onMounted(() => {
               <td>
                 <code>{{ c.chat_id }}</code>
                 <span v-if="c.topic_id"> / <code>#{{ c.topic_id }}</code></span>
+              </td>
+              <td>
+                <span v-if="c.source === 'visitor_contact'" class="notice">-</span>
+                <select
+                  v-else
+                  :value="c.auto_delete_hours != null ? String(c.auto_delete_hours) : ''"
+                  :disabled="busy"
+                  style="padding: 0.3rem 0.45rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 0.82rem"
+                  @change="updateAutoDeleteHours(c, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="">永久</option>
+                  <option value="6">6 小时</option>
+                  <option value="24">24 小时</option>
+                  <option value="47">47 小时</option>
+                </select>
               </td>
               <td>
                 <span class="badge" :class="c.bot_can_send ? 'badge-ok' : 'badge-err'">
@@ -338,8 +393,17 @@ onMounted(() => {
             </label>
           </div>
           <label class="field">
-            <span>话题名称（可选）</span>
+            <span>话题名称（可选，修改后同步更新 Telegram 话题名）</span>
             <input v-model="editTopicTitle" placeholder="例如 NexBridge 暂存区" />
+          </label>
+          <label v-if="editingChat.source !== 'visitor_contact'" class="field">
+            <span>自动清理（仅影响之后的新消息；同步失败或尚未点同步的内容同样会删）</span>
+            <select v-model="editAutoDeleteHours">
+              <option value="">永久</option>
+              <option value="6">6 小时</option>
+              <option value="24">24 小时</option>
+              <option value="47">47 小时</option>
+            </select>
           </label>
           <div class="modal-footer">
             <button class="button button-ghost" type="button" @click="editingChat = null">

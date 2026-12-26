@@ -16,6 +16,7 @@ import {
   persistInboundEvent,
 } from "../db/inbound";
 import { checkDatabaseWriteGate } from "../db/installation";
+import { trackMessagesIfConfigured } from "../db/trackedMessages";
 import { resolveRuntimeConfig, type WorkerBindings } from "../env";
 
 export type InboundEventProcessor = (
@@ -398,6 +399,17 @@ export async function handleTelegramWebhookRequest(params: {
       duplicate: true,
       message: "Duplicate update ignored",
     };
+  }
+
+  // Track received message for topic auto-delete if configured (failure is logged, never blocks)
+  if (normalized.chat && normalized.message?.messageId) {
+    await trackMessagesIfConfigured({
+      db: env.DB,
+      botId: creds.bot.id,
+      chatId: normalized.chat.chatId,
+      topicId: normalized.chat.topicId,
+      messageIds: [normalized.message.messageId],
+    });
   }
 
   if (processor) {

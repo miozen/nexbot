@@ -47,6 +47,10 @@ import {
   registerService,
   type ServiceKind,
 } from "../db/services";
+import {
+  isValidAutoDeleteHours,
+  trackMessagesIfConfigured,
+} from "../db/trackedMessages";
 import { resolveRuntimeConfig } from "../env";
 import { createGatewayTargetExecutor } from "../gateway/dispatcher";
 import {
@@ -1100,7 +1104,7 @@ export function registerAdminRoutes(
     const chatIdParam = c.req.param("id");
     const existing = await auth.db
       .prepare(
-        `SELECT id, bot_id, chat_id, topic_id, chat_type, title, topic_title
+        `SELECT id, bot_id, chat_id, topic_id, chat_type, title, topic_title, auto_delete_hours
          FROM chat_targets WHERE id = ? LIMIT 1`,
       )
       .bind(chatIdParam)
@@ -1112,6 +1116,7 @@ export function registerAdminRoutes(
         chat_type: ChatTargetType;
         title: string;
         topic_title: string;
+        auto_delete_hours: number | null;
       }>();
 
     if (!existing) {
@@ -1124,6 +1129,7 @@ export function registerAdminRoutes(
       chatType?: ChatTargetType;
       title?: string;
       topicTitle?: string;
+      autoDeleteHours?: number | null;
     };
     try {
       body = (await c.req.json()) as typeof body;
@@ -1159,6 +1165,38 @@ export function registerAdminRoutes(
         ? body.topicTitle.trim().slice(0, 128)
         : existing.topic_title;
 
+    let nextAutoDeleteHours = existing.auto_delete_hours ?? null;
+    if (body.autoDeleteHours !== undefined) {
+      if (!isValidAutoDeleteHours(body.autoDeleteHours)) {
+        return jsonErrorResponse(
+          c,
+          400,
+          "BAD_INPUT",
+          "自动清理仅支持永久（null）或 6、24、47 小时。",
+          requestId,
+        );
+      }
+      if (body.autoDeleteHours !== null && existing.topic_id) {
+        const isVisitorTopic = await auth.db
+          .prepare(
+            `SELECT 1 AS hit FROM private_contacts
+             WHERE bot_id = ? AND admin_topic_id = ? LIMIT 1`,
+          )
+          .bind(existing.bot_id, existing.topic_id)
+          .first<{ hit: number }>();
+        if (isVisitorTopic) {
+          return jsonErrorResponse(
+            c,
+            400,
+            "BAD_INPUT",
+            "访客私信话题不支持设置自动清理。",
+            requestId,
+          );
+        }
+      }
+      nextAutoDeleteHours = body.autoDeleteHours;
+    }
+
     const coordsChanged =
       nextChatId !== existing.chat_id || nextTopicId !== existing.topic_id;
     if (coordsChanged) {
@@ -1180,6 +1218,47 @@ export function registerAdminRoutes(
       }
     }
 
+    // Two-way topic rename (Admin -> Telegram): call editForumTopic BEFORE updating DB
+    if (
+      nextTopicId &&
+      nextTopicTitle &&
+      nextTopicTitle !== existing.topic_title
+    ) {
+      const creds = await resolveBotCredentialsById(
+        auth.db,
+        c.env,
+        existing.bot_id,
+      );
+      if (!creds) {
+        return jsonErrorResponse(
+          c,
+          503,
+          "BOT_NOT_CONFIGURED",
+          "所属机器人凭据不可用，无法同步修改 Telegram 话题名称。",
+          requestId,
+        );
+      }
+      const client = new TelegramApiClient({
+        botToken: creds.botToken,
+        baseUrl: c.env.TELEGRAM_API_BASE_URL,
+        transport: options?.transport,
+      });
+      const renameRes = await client.editForumTopic({
+        chatId: nextChatId,
+        topicId: nextTopicId,
+        name: nextTopicTitle,
+      });
+      if (!renameRes.ok) {
+        return jsonErrorResponse(
+          c,
+          422,
+          "TELEGRAM_API_ERROR",
+          `同步修改 Telegram 话题名称失败：${renameRes.description}`,
+          requestId,
+        );
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const stmts: D1PreparedStatement[] = [
       auth.db
@@ -1191,6 +1270,7 @@ export function registerAdminRoutes(
                chat_type = ?,
                title = ?,
                topic_title = ?,
+               auto_delete_hours = ?,
                updated_at = ?
            WHERE id = ?`,
         )
@@ -1201,10 +1281,23 @@ export function registerAdminRoutes(
           nextChatType,
           nextTitle,
           nextTopicTitle,
+          nextAutoDeleteHours,
           nowIso,
           chatIdParam,
         ),
     ];
+
+    // If auto_delete_hours is switched back to permanent (null), clear pending tracked deletions
+    if (body.autoDeleteHours === null) {
+      stmts.push(
+        auth.db
+          .prepare(
+            `DELETE FROM tracked_messages
+             WHERE bot_id = ? AND chat_id = ? AND topic_key = ?`,
+          )
+          .bind(existing.bot_id, nextChatId, nextTopicKey),
+      );
+    }
 
     // Keep bound routes in sync when chatId/topicId is edited
     if (coordsChanged) {
@@ -1254,6 +1347,7 @@ export function registerAdminRoutes(
           chatType: nextChatType,
           title: nextTitle,
           topicTitle: nextTopicTitle,
+          autoDeleteHours: nextAutoDeleteHours,
         },
         requestId,
       ),
@@ -2034,6 +2128,15 @@ export function registerAdminRoutes(
       botToken: creds.botToken,
       baseUrl: c.env.TELEGRAM_API_BASE_URL,
       transport: options?.transport,
+      onMessagesSent: async ({ chatId, topicId, messageIds }) => {
+        await trackMessagesIfConfigured({
+          db: auth.db,
+          botId: activeBot.id,
+          chatId,
+          topicId,
+          messageIds,
+        });
+      },
     });
     const sendRes = await client.sendMessage({
       chatId: route.target_chat_id,
@@ -2514,6 +2617,15 @@ export function registerAdminRoutes(
       botToken: creds.botToken,
       baseUrl: c.env.TELEGRAM_API_BASE_URL,
       transport: options?.transport,
+      onMessagesSent: async ({ chatId, topicId, messageIds }) => {
+        await trackMessagesIfConfigured({
+          db: auth.db,
+          botId: activeBot.id,
+          chatId,
+          topicId,
+          messageIds,
+        });
+      },
     });
     const sendRes = await client.sendMessage({
       chatId: installRes.installation.adminPrivateChatId,

@@ -132,19 +132,41 @@ export interface BotUserWithTopics extends User {
   allows_users_to_create_topics?: boolean;
 }
 
+export type OnMessagesSentHook = (info: {
+  chatId: string;
+  topicId?: string | null;
+  messageIds: number[];
+}) => Promise<void>;
+
 export class TelegramApiClient {
   private readonly botToken: string;
   private readonly baseUrl: string;
   private readonly transport: TelegramTransport;
+  private readonly onMessagesSent?: OnMessagesSentHook;
 
   constructor(params: {
     botToken: string;
     baseUrl?: string;
     transport?: TelegramTransport;
+    onMessagesSent?: OnMessagesSentHook;
   }) {
     this.botToken = params.botToken;
     this.baseUrl = params.baseUrl?.trim() || DEFAULT_API_BASE;
     this.transport = params.transport ?? defaultTelegramTransport;
+    this.onMessagesSent = params.onMessagesSent;
+  }
+
+  private async notifyMessagesSent(
+    chatId: string,
+    topicId: string | null | undefined,
+    messageIds: number[],
+  ): Promise<void> {
+    if (!this.onMessagesSent || messageIds.length === 0) return;
+    try {
+      await this.onMessagesSent({ chatId, topicId, messageIds });
+    } catch (err) {
+      console.error("[TelegramApiClient] onMessagesSent hook failed:", err);
+    }
   }
 
   private async invoke<T>(
@@ -180,10 +202,12 @@ export class TelegramApiClient {
     );
     const lowerDesc = desc.toLowerCase();
 
-    // Idempotent edit: Telegram returns 400 "message is not modified" when content is identical.
+    // Idempotent edit: Telegram returns 400 "message is not modified" / "TOPIC_NOT_MODIFIED" when identical.
     if (
-      method.startsWith("editMessage") &&
-      lowerDesc.includes("message is not modified")
+      (method.startsWith("editMessage") &&
+        lowerDesc.includes("message is not modified")) ||
+      (method === "editForumTopic" &&
+        lowerDesc.includes("topic_not_modified"))
     ) {
       return { ok: true, result: (res.json.result ?? true) as T };
     }
@@ -257,7 +281,7 @@ export class TelegramApiClient {
     });
   }
 
-  sendMessage(params: {
+  async sendMessage(params: {
     chatId: string;
     topicId?: string | null;
     text: string;
@@ -279,9 +303,15 @@ export class TelegramApiClient {
     if (params.replyMarkup) body.reply_markup = params.replyMarkup;
     if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
     if (params.disableNotification) body.disable_notification = true;
-    return this.invoke<Message.TextMessage>("sendMessage", body, {
+    const res = await this.invoke<Message.TextMessage>("sendMessage", body, {
       isCreationSend: true,
     });
+    if (res.ok && res.result?.message_id) {
+      await this.notifyMessagesSent(params.chatId, params.topicId, [
+        res.result.message_id,
+      ]);
+    }
+    return res;
   }
 
   editMessageText(params: {
@@ -304,7 +334,7 @@ export class TelegramApiClient {
     return this.invoke("editMessageText", body);
   }
 
-  sendPhotoByFileId(params: {
+  async sendPhotoByFileId(params: {
     chatId: string;
     topicId?: string | null;
     fileId: string;
@@ -324,12 +354,18 @@ export class TelegramApiClient {
     if (params.caption) body.caption = params.caption;
     if (params.replyMarkup) body.reply_markup = params.replyMarkup;
     if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
-    return this.invoke<Message.PhotoMessage>("sendPhoto", body, {
+    const res = await this.invoke<Message.PhotoMessage>("sendPhoto", body, {
       isCreationSend: true,
     });
+    if (res.ok && res.result?.message_id) {
+      await this.notifyMessagesSent(params.chatId, params.topicId, [
+        res.result.message_id,
+      ]);
+    }
+    return res;
   }
 
-  sendPhotoByBytes(params: {
+  async sendPhotoByBytes(params: {
     chatId: string;
     topicId?: string | null;
     bytes: Uint8Array;
@@ -352,9 +388,15 @@ export class TelegramApiClient {
     if (params.caption) form.set("caption", params.caption);
     if (params.replyMarkup) form.set("reply_markup", JSON.stringify(params.replyMarkup));
     if (params.replyToMessageId) form.set("reply_to_message_id", params.replyToMessageId);
-    return this.invoke<Message.PhotoMessage>("sendPhoto", form, {
+    const res = await this.invoke<Message.PhotoMessage>("sendPhoto", form, {
       isCreationSend: true,
     });
+    if (res.ok && res.result?.message_id) {
+      await this.notifyMessagesSent(params.chatId, params.topicId, [
+        res.result.message_id,
+      ]);
+    }
+    return res;
   }
 
   editMessageCaption(params: {
@@ -376,7 +418,7 @@ export class TelegramApiClient {
     return this.invoke("editMessageCaption", body);
   }
 
-  sendMediaGroup(params: {
+  async sendMediaGroup(params: {
     chatId: string;
     topicId?: string | null;
     media: InputMediaPhoto[];
@@ -390,12 +432,19 @@ export class TelegramApiClient {
     if (params.topicId) body.message_thread_id = Number(params.topicId);
     if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
     if (params.disableNotification) body.disable_notification = true;
-    return this.invoke<Message[]>("sendMediaGroup", body, {
+    const res = await this.invoke<Message[]>("sendMediaGroup", body, {
       isCreationSend: true,
     });
+    if (res.ok && Array.isArray(res.result)) {
+      const ids = res.result
+        .map((m) => m.message_id)
+        .filter((id): id is number => typeof id === "number");
+      await this.notifyMessagesSent(params.chatId, params.topicId, ids);
+    }
+    return res;
   }
 
-  sendDocumentByFileId(params: {
+  async sendDocumentByFileId(params: {
     chatId: string;
     topicId?: string | null;
     fileId: string;
@@ -409,12 +458,18 @@ export class TelegramApiClient {
     if (params.topicId) body.message_thread_id = Number(params.topicId);
     if (params.caption) body.caption = params.caption;
     if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
-    return this.invoke<Message.DocumentMessage>("sendDocument", body, {
+    const res = await this.invoke<Message.DocumentMessage>("sendDocument", body, {
       isCreationSend: true,
     });
+    if (res.ok && res.result?.message_id) {
+      await this.notifyMessagesSent(params.chatId, params.topicId, [
+        res.result.message_id,
+      ]);
+    }
+    return res;
   }
 
-  sendDocumentByBytes(params: {
+  async sendDocumentByBytes(params: {
     chatId: string;
     topicId?: string | null;
     bytes: Uint8Array;
@@ -435,12 +490,18 @@ export class TelegramApiClient {
     if (params.topicId) form.set("message_thread_id", params.topicId);
     if (params.caption) form.set("caption", params.caption);
     if (params.replyToMessageId) form.set("reply_to_message_id", params.replyToMessageId);
-    return this.invoke<Message.DocumentMessage>("sendDocument", form, {
+    const res = await this.invoke<Message.DocumentMessage>("sendDocument", form, {
       isCreationSend: true,
     });
+    if (res.ok && res.result?.message_id) {
+      await this.notifyMessagesSent(params.chatId, params.topicId, [
+        res.result.message_id,
+      ]);
+    }
+    return res;
   }
 
-  sendVoiceByFileId(params: {
+  async sendVoiceByFileId(params: {
     chatId: string;
     topicId?: string | null;
     fileId: string;
@@ -454,12 +515,18 @@ export class TelegramApiClient {
     if (params.topicId) body.message_thread_id = Number(params.topicId);
     if (params.caption) body.caption = params.caption;
     if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
-    return this.invoke<Message.VoiceMessage>("sendVoice", body, {
+    const res = await this.invoke<Message.VoiceMessage>("sendVoice", body, {
       isCreationSend: true,
     });
+    if (res.ok && res.result?.message_id) {
+      await this.notifyMessagesSent(params.chatId, params.topicId, [
+        res.result.message_id,
+      ]);
+    }
+    return res;
   }
 
-  sendVoiceByBytes(params: {
+  async sendVoiceByBytes(params: {
     chatId: string;
     topicId?: string | null;
     bytes: Uint8Array;
@@ -480,9 +547,15 @@ export class TelegramApiClient {
     if (params.topicId) form.set("message_thread_id", params.topicId);
     if (params.caption) form.set("caption", params.caption);
     if (params.replyToMessageId) form.set("reply_to_message_id", params.replyToMessageId);
-    return this.invoke<Message.VoiceMessage>("sendVoice", form, {
+    const res = await this.invoke<Message.VoiceMessage>("sendVoice", form, {
       isCreationSend: true,
     });
+    if (res.ok && res.result?.message_id) {
+      await this.notifyMessagesSent(params.chatId, params.topicId, [
+        res.result.message_id,
+      ]);
+    }
+    return res;
   }
 
   answerCallbackQuery(params: {
@@ -536,6 +609,28 @@ export class TelegramApiClient {
       body,
       { isCreationSend: true },
     );
+  }
+
+  editForumTopic(params: {
+    chatId: string;
+    topicId: string;
+    name: string;
+  }): Promise<TelegramApiResponse<boolean>> {
+    return this.invoke<boolean>("editForumTopic", {
+      chat_id: params.chatId,
+      message_thread_id: Number(params.topicId),
+      name: params.name.slice(0, 128),
+    });
+  }
+
+  deleteMessages(params: {
+    chatId: string;
+    messageIds: number[];
+  }): Promise<TelegramApiResponse<boolean>> {
+    return this.invoke<boolean>("deleteMessages", {
+      chat_id: params.chatId,
+      message_ids: params.messageIds.slice(0, 100),
+    });
   }
 
   getFile(fileId: string): Promise<TelegramApiResponse<TelegramFile>> {
