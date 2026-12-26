@@ -99,7 +99,9 @@ Headers：`Idempotency-Key: <unique_key>`（必填，同一服务内唯一；重
 ```
 
 关键语义：
-- **`mode`**：`create`（始终新发）、`upsert`（若 `logicalMessageKey` 在当前生效机器人与目标下已有映射则原地编辑，否则新发，落实 NB-D20）、`edit_only`（仅原地编辑）。
+- **`mode`**：`create`（始终新发）、`upsert`（若 `logicalMessageKey` 在当前生效机器人与目标下已有映射则原地编辑，否则新发，落实 NB-D20；若原消息被话题自动清理删除，对应 `logical_messages` 映射会同步移除，下次 `upsert` 将自动发新消息）、`edit_only`（仅原地编辑）。
+- **投递连续性与失败提醒**：Outbox 持锁期间循环派发到期任务（单轮上限 10 条），并在释放租约后复检一次避免漏掉释放前瞬间入队的通知；若本轮有任务新进入 `dead` / `unknown` / `partial`（含租约过期回收为 `unknown`），网关将合并发送一条直达管理员私聊的提醒（不进 Outbox 队列）。
+- **管理端话题改名与自动清理**：`PATCH /api/v1/chats/:id` 支持 `autoDeleteHours`（`null | 6 | 24 | 47`，访客私信话题不可设；改回 `null` 清空该话题待删记录）；当存在 `topicId` 且 `topicTitle` 变更时，先调用 Telegram `editForumTopic`，成功后再写入数据库。
 - **不透明按钮**：业务方仅提交 `action` 与业务 `payload`，NexBot 自动签发 ≤64B 不透明 `callback_data` Token 存入 D1，业务方无需管理 Telegram 回调字长限制。
 - **多目标派发**：可选传 `targets: [{ targetKey, routeKey, contentOverride? }]`，用于单任务多目标独立状态追踪。
 

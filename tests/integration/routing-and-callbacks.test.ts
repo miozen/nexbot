@@ -53,7 +53,7 @@ describe("NB-03 Integration: 8-Level Inbound Routing, Bind Codes, Callback Secur
     const cfgEnv: TestEnv = {
       ...testEnv,
       APP_ENV: "test",
-      EXPECTED_SCHEMA_VERSION: "8",
+      EXPECTED_SCHEMA_VERSION: "9",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
     };
 

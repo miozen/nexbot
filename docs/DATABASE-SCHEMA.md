@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | **系统与认证** | `installation`、`admin_sessions`、`system_settings`、`audit_events` | Schema 版本、维护/自动化开关、单管理员登录与审计 |
 | **多机器人与凭据** | `bots`、`bot_secrets`、`admin_bind_codes`、`bot_switch_logs` | 主备机器人配置、AES-GCM 加密凭据、管理员绑定与切换审计 |
-| **会话与逻辑映射** | `chat_targets`、`logical_messages` | 私聊话题/群组/频道登记、逻辑消息到实际消息 ID/分片/置顶映射（NB-D20） |
+| **会话与逻辑映射** | `chat_targets`、`logical_messages`、`tracked_messages` | 私聊话题/群组/频道登记（含自动清理时长）、逻辑消息映射（NB-D20）与话题消息到期清理追踪 |
 | **服务与路由** | `services`、`routes`、`message_templates` | 外部/内置服务注册与作用域、双向消息路由表、通用通知模板 |
 | **入站与回调** | `inbound_events`、`inbound_media_groups`、`callback_tokens` | 重要入站持久化与去重、相册防抖聚合、不透明回调 Token 校验 |
 | **通信任务引擎** | `delivery_jobs`、`delivery_targets`、`job_leases`、`job_runs` | D1 Outbox、多目标独立状态、分布式租约与 Cron 心跳记录 |
@@ -63,8 +63,17 @@
   - `title TEXT NOT NULL DEFAULT ''`, `topic_title TEXT NOT NULL DEFAULT ''`
   - `bot_can_send INTEGER NOT NULL DEFAULT 1`, `bot_can_pin INTEGER NOT NULL DEFAULT 0`
   - `is_active INTEGER NOT NULL DEFAULT 1`
+  - `auto_delete_hours INTEGER CHECK (auto_delete_hours IS NULL OR auto_delete_hours IN (6, 24, 47))`（`NULL` 表示永久保留；仅业务话题可配置）
   - `last_seen_at TEXT NOT NULL`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL`
   - 唯一约束：`UNIQUE (bot_id, chat_id, topic_key)`。
+- **`tracked_messages`**（Migration `0009`，`schema_version = 9`）：
+  - `id TEXT PRIMARY KEY`
+  - `bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE`
+  - `chat_id TEXT NOT NULL`, `topic_key TEXT NOT NULL DEFAULT ''`
+  - `message_id INTEGER NOT NULL`
+  - `sent_at TEXT NOT NULL`, `delete_after TEXT NOT NULL`
+  - 唯一约束：`UNIQUE (bot_id, chat_id, message_id)`；索引：`(delete_after, bot_id, chat_id)`、`(bot_id, chat_id, topic_key)`。
+  - 仅记录已设置 `auto_delete_hours` 的话题内发出与收到的消息；Cron 清理时自动排除经网关 `pin` 置顶的 `logical_messages`，删除成功后移除对应 `logical_messages` 映射；超过 48 小时或话题改回永久时自动移除记录。
 - **`logical_messages`**：
   - `id TEXT PRIMARY KEY`
   - `service_key TEXT NOT NULL`, `logical_message_key TEXT NOT NULL`
