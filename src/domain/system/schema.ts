@@ -1,8 +1,8 @@
 import type { SchemaHealthState } from "../../shared/api";
 
-export const CURRENT_SCHEMA_VERSION = 10;
-export const MIN_SUPPORTED_SCHEMA_VERSION = 10;
-export const MAX_SUPPORTED_SCHEMA_VERSION = 10;
+export const CURRENT_SCHEMA_VERSION = 11;
+export const MIN_SUPPORTED_SCHEMA_VERSION = 11;
+export const MAX_SUPPORTED_SCHEMA_VERSION = 11;
 
 export interface InstallationState {
   schemaVersion: number;

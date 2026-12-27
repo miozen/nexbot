@@ -51,7 +51,7 @@ async function setupBaseEnv() {
   const cfgEnv: TestEnv = {
     ...testEnv,
     APP_ENV: "test",
-    EXPECTED_SCHEMA_VERSION: "10",
+    EXPECTED_SCHEMA_VERSION: "11",
     NEXBOT_CREDENTIALS_KEY: CRED_KEY,
     ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET,
   };

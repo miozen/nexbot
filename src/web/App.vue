@@ -238,7 +238,7 @@ onBeforeUnmount(() => {
         <img class="brand-logo" style="width: 1.5rem; height: 1.5rem" src="/favicon.svg" alt="NexBot" />
       </header>
 
-      <main class="page-wide">
+      <main class="page-wide" :class="{ 'page-full': activeMenu === 'messages' }">
         <OverviewView
           v-if="activeMenu === 'overview'"
           @navigate="selectMenu"

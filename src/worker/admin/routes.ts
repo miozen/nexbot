@@ -36,6 +36,7 @@ import {
   listConversations,
   listMessagesForConversation,
   recordMessage,
+  setConversationRetentionDays,
   setMessagePinnedRetention,
 } from "../db/messages";
 import {
@@ -3486,6 +3487,44 @@ export function registerAdminRoutes(
         },
         requestId,
       ),
+      200,
+    );
+  });
+
+  app.patch("/api/v1/conversations/:id/retention", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c, { requireWritable: true });
+    if (!auth.ok) return auth.response;
+
+    let body: { retentionDays?: number | null };
+    try {
+      body = (await c.req.json()) as { retentionDays?: number | null };
+    } catch {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的 JSON 请求体。", requestId);
+    }
+
+    const raw = body.retentionDays;
+    if (
+      raw !== null &&
+      (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > 3650)
+    ) {
+      return jsonErrorResponse(
+        c,
+        400,
+        "BAD_INPUT",
+        "retentionDays 必须为 null（永久保留）或 1~3650 之间的整数天数。",
+        requestId,
+      );
+    }
+
+    const convId = c.req.param("id");
+    const ok = await setConversationRetentionDays(auth.db, convId, raw);
+    if (!ok) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "会话不存在。", requestId);
+    }
+
+    return c.json(
+      successEnvelope({ id: convId, retentionDays: raw }, requestId),
       200,
     );
   });
