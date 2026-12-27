@@ -30,6 +30,7 @@ export interface ConversationRecord {
   lastInboundAt: string | null;
   lastRepliedAt: string | null;
   unrepliedRemindedAt: string | null;
+  retentionDays: number | null;
   isUnreplied: boolean;
   isBlocked: boolean;
   createdAt: string;
@@ -89,6 +90,7 @@ interface ConversationRow {
   last_inbound_at: string | null;
   last_replied_at: string | null;
   unreplied_reminded_at: string | null;
+  retention_days: number | null;
   is_blocked?: number | null;
   created_at: string;
   updated_at: string;
@@ -136,6 +138,7 @@ function mapConversationRow(row: ConversationRow): ConversationRecord {
     lastInboundAt: row.last_inbound_at,
     lastRepliedAt: row.last_replied_at,
     unrepliedRemindedAt: row.unreplied_reminded_at,
+    retentionDays: row.retention_days ?? null,
     isUnreplied,
     isBlocked: row.is_blocked === 1,
     createdAt: row.created_at,
@@ -550,6 +553,22 @@ export async function listMessagesForConversation(params: {
   });
 }
 
+export async function setConversationRetentionDays(
+  db: D1Database,
+  conversationId: string,
+  retentionDays: number | null,
+): Promise<boolean> {
+  const res = await db
+    .prepare(
+      `UPDATE conversations
+       SET retention_days = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(retentionDays, new Date().toISOString(), conversationId)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
 export async function setMessagePinnedRetention(
   db: D1Database,
   messageId: string,
@@ -567,21 +586,19 @@ export async function setMessagePinnedRetention(
 }
 
 /**
- * Bounded retention cleanup for regular messages older than `retentionDays` (default 90).
- * Protects:
- * 1) Manually pinned messages (`is_pinned_retention = 1`)
- * 2) Messages referenced by unfinished delivery jobs (`pending`, `leased`, `retry`, `unknown`)
+ * Bounded retention cleanup honoring per-conversation `retention_days`.
+ * - Conversations with `retention_days IS NULL` are kept permanently (default).
+ * - Conversations with a positive `retention_days` clean messages older than that threshold.
+ * - Always protects manually pinned messages (`is_pinned_retention = 1`) and messages
+ *   referenced by unfinished delivery jobs (`pending`, `leased`, `retry`, `unknown`).
  */
 export async function cleanupExpiredMessages(params: {
   db: D1Database;
-  retentionDays: number;
+  retentionDays?: number;
   limit?: number;
   now?: Date;
 }): Promise<number> {
-  const now = params.now ?? new Date();
-  const cutoff = new Date(
-    now.getTime() - params.retentionDays * 24 * 60 * 60 * 1000,
-  ).toISOString();
+  const nowIso = (params.now ?? new Date()).toISOString();
 
   const res = await params.db
     .prepare(
@@ -589,14 +606,16 @@ export async function cleanupExpiredMessages(params: {
        WHERE id IN (
          SELECT m.id
          FROM messages m
+         INNER JOIN conversations c ON c.id = m.conversation_id
          LEFT JOIN delivery_jobs dj ON dj.id = m.delivery_job_id
-         WHERE m.is_pinned_retention = 0
-           AND m.created_at < ?
+         WHERE c.retention_days IS NOT NULL
+           AND m.is_pinned_retention = 0
+           AND m.created_at < strftime('%Y-%m-%dT%H:%M:%fZ', ?, '-' || c.retention_days || ' days')
            AND (dj.id IS NULL OR dj.status NOT IN ('pending', 'leased', 'retry', 'unknown'))
          LIMIT ?
        )`,
     )
-    .bind(cutoff, params.limit ?? 100)
+    .bind(nowIso, params.limit ?? 100)
     .run();
 
   return res.meta.changes ?? 0;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { apiRequest } from "../api/client";
 import { formatLocalDateTime } from "../utils/format";
 import ContactsView from "./ContactsView.vue";
@@ -24,6 +24,7 @@ interface ConversationItem {
   lastMessageAt: string | null;
   lastInboundAt: string | null;
   lastRepliedAt: string | null;
+  retentionDays: number | null;
   isUnreplied: boolean;
   isBlocked: boolean;
 }
@@ -141,8 +142,21 @@ function scrollToBottom(): void {
   });
 }
 
-async function loadConversations(preserveSelection = true): Promise<void> {
-  loadingList.value = true;
+const AUTO_REFRESH_MS = 5000;
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+let polling = false;
+
+function isNearBottom(): boolean {
+  const el = messageListEl.value;
+  if (!el) return true;
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+}
+
+async function loadConversations(
+  preserveSelection = true,
+  silent = false,
+): Promise<void> {
+  if (!silent) loadingList.value = true;
   try {
     const params = new URLSearchParams();
     params.set("filter", filter.value);
@@ -162,25 +176,58 @@ async function loadConversations(preserveSelection = true): Promise<void> {
     }
     selectedId.value = res.conversations[0]?.id ?? null;
   } catch (err) {
-    emit("notify", "err", err instanceof Error ? err.message : "加载会话列表失败");
+    if (!silent) {
+      emit("notify", "err", err instanceof Error ? err.message : "加载会话列表失败");
+    }
   } finally {
-    loadingList.value = false;
+    if (!silent) loadingList.value = false;
   }
 }
 
-async function loadMessages(convId: string): Promise<void> {
-  loadingMessages.value = true;
+async function loadMessages(convId: string, silent = false): Promise<void> {
+  if (!silent) loadingMessages.value = true;
+  const wasNearBottom = silent ? isNearBottom() : true;
+  const prevLastId = messages.value[messages.value.length - 1]?.id ?? null;
   try {
     const res = await apiRequest<{
       conversation: ConversationItem;
       messages: MessageItem[];
     }>(`/api/v1/conversations/${encodeURIComponent(convId)}/messages`);
+    // Guard against race if user switched conversation while request was in flight
+    if (selectedId.value !== convId) return;
     messages.value = res.messages;
-    scrollToBottom();
+    const nextLastId = res.messages[res.messages.length - 1]?.id ?? null;
+    if (!silent || (nextLastId !== prevLastId && wasNearBottom)) {
+      scrollToBottom();
+    }
   } catch (err) {
-    emit("notify", "err", err instanceof Error ? err.message : "加载消息历史失败");
+    if (!silent) {
+      emit("notify", "err", err instanceof Error ? err.message : "加载消息历史失败");
+    }
   } finally {
-    loadingMessages.value = false;
+    if (!silent) loadingMessages.value = false;
+  }
+}
+
+async function silentRefreshTick(): Promise<void> {
+  if (polling || sending.value) return;
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+    return;
+  }
+  polling = true;
+  try {
+    await loadConversations(true, true);
+    if (selectedId.value) {
+      await loadMessages(selectedId.value, true);
+    }
+  } finally {
+    polling = false;
+  }
+}
+
+function onVisibilityChange(): void {
+  if (document.visibilityState === "visible") {
+    void silentRefreshTick();
   }
 }
 
@@ -201,6 +248,27 @@ async function sendReply(): Promise<void> {
     emit("notify", "err", err instanceof Error ? err.message : "发送回复失败");
   } finally {
     sending.value = false;
+  }
+}
+
+async function updateConversationRetention(event: Event): Promise<void> {
+  const conv = selectedConversation.value;
+  if (!conv) return;
+  const raw = (event.target as HTMLSelectElement).value;
+  const nextDays = raw === "" ? null : Number(raw);
+  try {
+    await apiRequest(`/api/v1/conversations/${encodeURIComponent(conv.id)}/retention`, {
+      method: "PATCH",
+      body: { retentionDays: nextDays },
+    });
+    conv.retentionDays = nextDays;
+    emit(
+      "notify",
+      "ok",
+      nextDays === null ? "已设为永久保留该会话消息。" : `已设为自动清除 ${nextDays} 天前的消息。`,
+    );
+  } catch (err) {
+    emit("notify", "err", err instanceof Error ? err.message : "更新会话保留周期失败");
   }
 }
 
@@ -237,13 +305,33 @@ watch(filter, () => {
   void loadConversations(true);
 });
 
+function onWindowKeydown(e: KeyboardEvent): void {
+  if (e.key === "Escape" && showContactSettings.value) {
+    showContactSettings.value = false;
+  }
+}
+
 onMounted(() => {
   void loadConversations(false);
+  pollTimer = setInterval(() => {
+    void silentRefreshTick();
+  }, AUTO_REFRESH_MS);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  window.addEventListener("keydown", onWindowKeydown);
+});
+
+onBeforeUnmount(() => {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  document.removeEventListener("visibilitychange", onVisibilityChange);
+  window.removeEventListener("keydown", onWindowKeydown);
 });
 </script>
 
 <template>
-  <div class="stack">
+  <div class="stack msg-page-wrap">
     <header class="card-header">
       <div>
         <h2 class="title">消息中心</h2>
@@ -253,9 +341,9 @@ onMounted(() => {
         <button
           class="button button-ghost button-sm"
           type="button"
-          @click="showContactSettings = !showContactSettings"
+          @click="showContactSettings = true"
         >
-          {{ showContactSettings ? "收起私信设置" : "访客私信设置" }}
+          访客私信设置
         </button>
         <button
           class="button button-ghost button-sm"
@@ -268,9 +356,25 @@ onMounted(() => {
       </div>
     </header>
 
-    <section v-if="showContactSettings" class="card">
-      <ContactsView @notify="(k, m) => emit('notify', k, m)" />
-    </section>
+    <div
+      v-if="showContactSettings"
+      class="modal-backdrop"
+      @click.self="showContactSettings = false"
+    >
+      <div class="modal-dialog modal-dialog-wide stack" role="dialog" aria-modal="true" aria-label="访客私信设置">
+        <div class="card-header">
+          <h3 class="section-title">访客私信设置</h3>
+          <button
+            class="button button-ghost button-sm"
+            type="button"
+            @click="showContactSettings = false"
+          >
+            关闭
+          </button>
+        </div>
+        <ContactsView @notify="(k, m) => emit('notify', k, m)" />
+      </div>
+    </div>
 
     <section class="msg-center-shell card">
       <aside class="msg-sidebar">
@@ -350,14 +454,31 @@ onMounted(() => {
                 {{ selectedConversation.subtitle || selectedConversation.channelType }}
               </div>
             </div>
-            <button
-              class="button button-ghost button-sm"
-              type="button"
-              :disabled="loadingMessages"
-              @click="loadMessages(selectedConversation.id)"
-            >
-              刷新消息
-            </button>
+            <div class="btn-row">
+              <label class="msg-retention-control">
+                <span class="notice" style="font-size: 0.78rem">自动清除</span>
+                <select
+                  class="msg-retention-select"
+                  :value="selectedConversation.retentionDays ?? ''"
+                  @change="updateConversationRetention"
+                >
+                  <option value="">永久保留</option>
+                  <option value="7">7 天</option>
+                  <option value="30">30 天</option>
+                  <option value="90">90 天</option>
+                  <option value="180">180 天</option>
+                  <option value="365">365 天</option>
+                </select>
+              </label>
+              <button
+                class="button button-ghost button-sm"
+                type="button"
+                :disabled="loadingMessages"
+                @click="loadMessages(selectedConversation.id)"
+              >
+                刷新消息
+              </button>
+            </div>
           </header>
 
           <div ref="messageListEl" class="msg-timeline">

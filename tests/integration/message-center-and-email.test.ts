@@ -55,9 +55,13 @@ async function setupAuthenticatedAdmin(app: ReturnType<typeof createApp>, cfgEnv
 
 describe("Unified Message Center, Multi-Channel Email & Unreplied Reminders", () => {
   it("migrates cleanly from v9 to v10 when nb_sync_jobs and delivery_targets already have rows", async () => {
-    const pre10 = testEnv.TEST_MIGRATIONS.filter((m) => !m.name.startsWith("0010_"));
-    const m10 = testEnv.TEST_MIGRATIONS.filter((m) => m.name.startsWith("0010_"));
-    expect(m10.length).toBe(1);
+    const pre10 = testEnv.TEST_MIGRATIONS.filter(
+      (m) => !m.name.startsWith("0010_") && !m.name.startsWith("0011_"),
+    );
+    const m10Plus = testEnv.TEST_MIGRATIONS.filter(
+      (m) => m.name.startsWith("0010_") || m.name.startsWith("0011_"),
+    );
+    expect(m10Plus.length).toBe(2);
 
     await applyD1Migrations(testEnv.DB, pre10);
     const nowIso = new Date().toISOString();
@@ -94,7 +98,7 @@ describe("Unified Message Center, Multi-Channel Email & Unreplied Reminders", ()
         .bind(nowIso),
     ]);
 
-    await applyD1Migrations(testEnv.DB, m10);
+    await applyD1Migrations(testEnv.DB, m10Plus);
 
     const [jobRow, targetRow, nbRow] = await Promise.all([
       testEnv.DB.prepare(`SELECT id, bot_id FROM delivery_jobs WHERE id = 'job_1'`).first(),
@@ -112,7 +116,7 @@ describe("Unified Message Center, Multi-Channel Email & Unreplied Reminders", ()
       ...testEnv,
       APP_ENV: "test",
       APP_VERSION: "0.1.0",
-      EXPECTED_SCHEMA_VERSION: "10",
+      EXPECTED_SCHEMA_VERSION: "11",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
       ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET,
     };
@@ -275,7 +279,7 @@ describe("Unified Message Center, Multi-Channel Email & Unreplied Reminders", ()
       ...testEnv,
       APP_ENV: "test",
       APP_VERSION: "0.1.0",
-      EXPECTED_SCHEMA_VERSION: "10",
+      EXPECTED_SCHEMA_VERSION: "11",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
       ADMIN_BOOTSTRAP_SECRET: BOOTSTRAP_SECRET,
     };
@@ -455,11 +459,32 @@ describe("Unified Message Center, Multi-Channel Email & Unreplied Reminders", ()
       nowIso: oldDate,
     });
 
-    // Backdate all messages to 120 days ago and run 90-day cleanup
+    // Backdate all messages to 120 days ago:
+    // 1) Default conversation retentionDays is NULL (permanent) -> cleanup deletes 0 messages
     await cfgEnv.DB.prepare(`UPDATE messages SET created_at = ?`).bind(oldDate).run();
+    const deletedPermanent = await cleanupExpiredMessages({
+      db: cfgEnv.DB,
+      limit: 50,
+    });
+    expect(deletedPermanent).toBe(0);
+
+    // 2) Set per-conversation retention to 90 days via Admin API -> cleans old unpinned completed message ONLY
+    const setConvRetRes = await app.fetch(
+      new Request(`https://nexbot.local/api/v1/conversations/${conv.id}/retention`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: cookie,
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ retentionDays: 90 }),
+      }),
+      cfgEnv,
+    );
+    expect(setConvRetRes.status).toBe(200);
+
     const deleted = await cleanupExpiredMessages({
       db: cfgEnv.DB,
-      retentionDays: 90,
       limit: 50,
     });
 
@@ -480,7 +505,7 @@ describe("Unified Message Center, Multi-Channel Email & Unreplied Reminders", ()
       ...testEnv,
       APP_ENV: "test",
       APP_VERSION: "0.1.0",
-      EXPECTED_SCHEMA_VERSION: "10",
+      EXPECTED_SCHEMA_VERSION: "11",
       NEXBOT_CREDENTIALS_KEY: CRED_KEY,
     };
 
