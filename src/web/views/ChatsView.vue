@@ -207,7 +207,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="stack">
+  <div class="stack page-flex-fill">
     <header class="card-header">
       <div>
         <h2 class="title">收发位置</h2>
@@ -258,7 +258,7 @@ onMounted(() => {
       </section>
     </div>
 
-    <section class="card stack">
+    <section class="card stack card-flex-fill">
       <div class="tabs">
         <button class="tab" :class="{ active: activeTab === 'all' }" type="button" @click="activeTab = 'all'">
           全部 ({{ chats.length }})
@@ -288,7 +288,7 @@ onMounted(() => {
       </p>
 
       <p v-if="filteredChats.length === 0" class="notice">暂无收发位置记录。</p>
-      <div v-else class="table-wrap table-scroll">
+      <div v-else class="table-wrap table-scroll-fill">
         <table class="data-table">
           <thead>
             <tr>

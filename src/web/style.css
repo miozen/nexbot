@@ -252,6 +252,34 @@ code {
   overflow: hidden;
 }
 
+.page-wide.page-viewport {
+  height: 100vh;
+  overflow: hidden;
+}
+
+.page-flex-fill {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.page-flex-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.card-flex-fill {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -515,17 +543,14 @@ code {
   overflow-x: auto;
 }
 
-.table-wrap.table-scroll {
-  max-height: 58vh;
+.table-wrap.table-scroll-fill {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
 }
 
-.table-wrap.table-scroll-sm {
-  max-height: 36vh;
-}
-
-.table-wrap.table-scroll .data-table thead th {
+.table-wrap.table-scroll-fill .data-table thead th {
   position: sticky;
   top: 0;
   background: var(--surface);
@@ -1258,14 +1283,26 @@ code {
 }
 
 @media (max-width: 820px) {
-  .page-wide.page-full {
+  .page-wide.page-full,
+  .page-wide.page-viewport {
     height: auto;
     min-height: auto;
     overflow: visible;
   }
 
-  .msg-page-wrap {
+  .msg-page-wrap,
+  .page-flex-fill,
+  .page-flex-scroll,
+  .card-flex-fill {
     overflow: visible;
+    flex: none;
+  }
+
+  .table-wrap.table-scroll-fill {
+    flex: none;
+    max-height: none;
+    overflow-x: auto;
+    overflow-y: visible;
   }
 
   .msg-center-shell {

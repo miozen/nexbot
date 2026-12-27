@@ -50,6 +50,7 @@ const emit = defineEmits<{
 }>();
 
 const statusFilter = ref("all");
+const jobsPanelTab = ref<"jobs" | "runs">("jobs");
 const jobs = ref<JobItem[]>([]);
 const jobRuns = ref<JobRunItem[]>([]);
 const selectedForMigrate = ref<string[]>([]);
@@ -159,10 +160,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="stack">
+  <div class="stack page-flex-fill">
     <header class="card-header">
       <div>
-        <h2 class="title">任务记录</h2>
+        <h2 class="title">投递记录</h2>
         <p class="subtitle">查看消息派发状态、人工核对发送结果、迁移旧机器人待发任务与定时调度记录</p>
       </div>
       <div class="actions-row">
@@ -182,7 +183,26 @@ onMounted(() => {
       </div>
     </header>
 
-    <section class="card stack">
+    <div class="subtab-bar">
+      <button
+        type="button"
+        class="tab-pill"
+        :class="{ active: jobsPanelTab === 'jobs' }"
+        @click="jobsPanelTab = 'jobs'"
+      >
+        投递任务（{{ jobs.length }}）
+      </button>
+      <button
+        type="button"
+        class="tab-pill"
+        :class="{ active: jobsPanelTab === 'runs' }"
+        @click="jobsPanelTab = 'runs'"
+      >
+        近期定时调度记录（{{ jobRuns.length }}）
+      </button>
+    </div>
+
+    <section v-if="jobsPanelTab === 'jobs'" class="card stack card-flex-fill">
       <div class="tabs">
         <button
           v-for="st in ['all', 'unknown', 'dead', 'partial', 'retry', 'pending', 'sent']"
@@ -200,7 +220,7 @@ onMounted(() => {
       </div>
 
       <p v-if="jobs.length === 0" class="notice">当前筛选下无任务记录。</p>
-      <div v-else class="table-wrap table-scroll">
+      <div v-else class="table-wrap table-scroll-fill">
         <table class="data-table">
           <thead>
             <tr>
@@ -288,10 +308,10 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="card stack">
+    <section v-else class="card stack card-flex-fill">
       <h3 class="section-title">近期定时调度记录</h3>
       <p v-if="jobRuns.length === 0" class="notice">暂无定时调度运行记录。</p>
-      <div v-else class="table-wrap table-scroll table-scroll-sm">
+      <div v-else class="table-wrap table-scroll-fill">
         <table class="data-table">
           <thead>
             <tr>

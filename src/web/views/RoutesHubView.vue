@@ -11,7 +11,7 @@ const activeTab = ref<"routes" | "templates">("routes");
 </script>
 
 <template>
-  <div class="stack">
+  <div class="stack page-flex-fill">
     <div class="subtab-bar">
       <button
         type="button"
@@ -35,9 +35,8 @@ const activeTab = ref<"routes" | "templates">("routes");
       v-if="activeTab === 'routes'"
       @notify="(k, m) => emit('notify', k, m)"
     />
-    <TemplatesView
-      v-else
-      @notify="(k, m) => emit('notify', k, m)"
-    />
+    <div v-else class="page-flex-scroll">
+      <TemplatesView @notify="(k, m) => emit('notify', k, m)" />
+    </div>
   </div>
 </template>
