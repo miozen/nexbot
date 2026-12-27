@@ -23,6 +23,7 @@ import {
 import {
   checkAndIncrementRateLimit,
   createAdminBindCode,
+  getPrivateContactByVisitor,
   setPrivateContactBlocked,
 } from "../db/contacts";
 import {
@@ -30,6 +31,15 @@ import {
   readSystemSettings,
 } from "../db/installation";
 import {
+  getConversationById,
+  linkMessageDeliveryJob,
+  listConversations,
+  listMessagesForConversation,
+  recordMessage,
+  setMessagePinnedRetention,
+} from "../db/messages";
+import {
+  createDeliveryJob,
   manualTransitionDeliveryJob,
   type DeliveryJobRow,
   type DeliveryTargetRow,
@@ -51,8 +61,17 @@ import {
   isValidAutoDeleteHours,
   trackMessagesIfConfigured,
 } from "../db/trackedMessages";
+import {
+  isValidEmailAddress,
+  sendCloudflareEmail,
+  type EmailTransport,
+} from "../email/client";
 import { resolveRuntimeConfig } from "../env";
-import { createGatewayTargetExecutor } from "../gateway/dispatcher";
+import {
+  createGatewayTargetExecutor,
+  type DispatchJobPayload,
+} from "../gateway/dispatcher";
+import { processDeliveryOutbox } from "../outbox/engine";
 import {
   resolveNexBridgeMemosConfig,
   saveNexBridgeMemosConfig,
@@ -145,7 +164,7 @@ function computeStartOfDayIsoInTimezone(
 
 export function registerAdminRoutes(
   app: NexBotHonoApp,
-  options?: { transport?: TelegramTransport },
+  options?: { transport?: TelegramTransport; emailTransport?: EmailTransport },
 ): void {
   // =========================================================================
   // AUTHENTICATION (/api/v1/auth/*)
@@ -564,6 +583,8 @@ export function registerAdminRoutes(
       recentAudits,
       businessChatsCnt,
       enabledRoutesCnt,
+      unrepliedCnt,
+      totalMessagesCnt,
     ] = await Promise.all([
       getActiveBot(auth.db),
       readInstallationState(auth.db),
@@ -613,6 +634,17 @@ export function registerAdminRoutes(
       auth.db
         .prepare(`SELECT COUNT(*) AS cnt FROM routes WHERE is_enabled = 1`)
         .first<{ cnt: number }>(),
+      auth.db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM conversations
+           WHERE channel_type = 'telegram_private'
+             AND last_inbound_at IS NOT NULL
+             AND (last_replied_at IS NULL OR last_replied_at < last_inbound_at)`,
+        )
+        .first<{ cnt: number }>(),
+      auth.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM messages`)
+        .first<{ cnt: number }>(),
     ]);
 
     return c.json(
@@ -624,6 +656,9 @@ export function registerAdminRoutes(
             automationPaused: installRes.installation?.automationPaused ?? false,
             contactEnabled: settings.contactEnabled,
             adminBound: Boolean(installRes.installation?.adminTgUserId),
+            emailEnabled: settings.emailEnabled,
+            emailBindingAvailable: Boolean(c.env.SEND_EMAIL),
+            unrepliedRemindEnabled: settings.unrepliedRemindEnabled,
           },
           setup: {
             hasActiveBot: Boolean(activeBot),
@@ -638,6 +673,8 @@ export function registerAdminRoutes(
             unknownJobs: jobCounts?.unknown_cnt ?? 0,
             deadJobs: jobCounts?.dead_cnt ?? 0,
             inFlightJobs: jobCounts?.in_flight_cnt ?? 0,
+            unrepliedConversations: unrepliedCnt?.cnt ?? 0,
+            totalMessages: totalMessagesCnt?.cnt ?? 0,
           },
           lastCron: lastCron ?? null,
           recentAudits: recentAudits.results,
@@ -2722,7 +2759,7 @@ export function registerAdminRoutes(
             serviceKey: j.service_key,
             serviceDisplayName: serviceNameMap.get(j.service_key) ?? j.service_key,
             botId: j.bot_id,
-            botDisplayName: botNameMap.get(j.bot_id) ?? j.bot_id,
+            botDisplayName: j.bot_id ? (botNameMap.get(j.bot_id) ?? j.bot_id) : "非 Telegram 渠道",
             jobKind: j.job_kind,
             logicalMessageKey: j.logical_message_key,
             status: j.status,
@@ -2862,6 +2899,7 @@ export function registerAdminRoutes(
         {
           installation: installRes.installation,
           settings,
+          emailBindingAvailable: Boolean(c.env.SEND_EMAIL),
           audits: audits.results,
         },
         requestId,
@@ -2884,6 +2922,13 @@ export function registerAdminRoutes(
       inboundRetentionDays?: number;
       ephemeralMediaRetentionHours?: number;
       jobRetentionDays?: number;
+      messageRetentionDays?: number;
+      emailEnabled?: boolean;
+      emailFrom?: string;
+      emailTo?: string;
+      failureAlertEmailEnabled?: boolean;
+      unrepliedRemindEnabled?: boolean;
+      unrepliedRemindMinutes?: number;
       maintenanceMode?: boolean;
       automationPaused?: boolean;
       adminTgUserId?: string | null;
@@ -2902,6 +2947,17 @@ export function registerAdminRoutes(
     const inst = installRes.installation;
     const nowIso = new Date().toISOString();
 
+    const nextEmailFrom =
+      body.emailFrom !== undefined ? body.emailFrom.trim() : currentSettings.emailFrom;
+    const nextEmailTo =
+      body.emailTo !== undefined ? body.emailTo.trim() : currentSettings.emailTo;
+    if (nextEmailFrom && !isValidEmailAddress(nextEmailFrom)) {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "发件人邮箱格式无效。", requestId);
+    }
+    if (nextEmailTo && !isValidEmailAddress(nextEmailTo)) {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "收件人邮箱格式无效。", requestId);
+    }
+
     const stmts: D1PreparedStatement[] = [
       auth.db
         .prepare(
@@ -2911,6 +2967,13 @@ export function registerAdminRoutes(
                inbound_retention_days = ?,
                ephemeral_media_retention_hours = ?,
                job_retention_days = ?,
+               message_retention_days = ?,
+               email_enabled = ?,
+               email_from = ?,
+               email_to = ?,
+               failure_alert_email_enabled = ?,
+               unreplied_remind_enabled = ?,
+               unreplied_remind_minutes = ?,
                updated_at = ?
            WHERE id = 1`,
         )
@@ -2924,6 +2987,13 @@ export function registerAdminRoutes(
               currentSettings.ephemeralMediaRetentionHours,
           ),
           Math.max(1, body.jobRetentionDays ?? currentSettings.jobRetentionDays),
+          Math.max(1, body.messageRetentionDays ?? currentSettings.messageRetentionDays),
+          (body.emailEnabled ?? currentSettings.emailEnabled) ? 1 : 0,
+          nextEmailFrom,
+          nextEmailTo,
+          (body.failureAlertEmailEnabled ?? currentSettings.failureAlertEmailEnabled) ? 1 : 0,
+          (body.unrepliedRemindEnabled ?? currentSettings.unrepliedRemindEnabled) ? 1 : 0,
+          Math.max(1, body.unrepliedRemindMinutes ?? currentSettings.unrepliedRemindMinutes),
           nowIso,
         ),
       auth.db
@@ -3137,5 +3207,316 @@ export function registerAdminRoutes(
       return jsonErrorResponse(c, 502, "BAD_INPUT", res.message, requestId);
     }
     return c.json(successEnvelope({ ok: true, message: res.message }, requestId), 200);
+  });
+
+  // =========================================================================
+  // 10. Email 测试发送与 Web 消息中心 (/api/v1/settings/test-email, /api/v1/conversations/*, /api/v1/messages/*)
+  // =========================================================================
+
+  app.post("/api/v1/settings/test-email", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c);
+    if (!auth.ok) return auth.response;
+
+    let body: { emailFrom?: string; emailTo?: string };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      body = {};
+    }
+
+    const settings = await readSystemSettings(auth.db);
+    const from = body.emailFrom?.trim() || settings.emailFrom.trim();
+    const to = body.emailTo?.trim() || settings.emailTo.trim();
+    if (!from || !to) {
+      return jsonErrorResponse(
+        c,
+        400,
+        "BAD_INPUT",
+        "请先填写发件人邮箱和本人已验证的收件人邮箱。",
+        requestId,
+      );
+    }
+
+    const res = await sendCloudflareEmail({
+      env: c.env,
+      transport: options?.emailTransport,
+      payload: {
+        from,
+        to,
+        subject: "NexBot Email 发送渠道测试",
+        text: `您好，这是一封来自 NexBot 的测试邮件。\n发送时间：${new Date().toISOString()}\n如您收到此邮件，说明 Cloudflare 原生 Email 渠道已配置成功。`,
+      },
+    });
+
+    if (!res.ok) {
+      return jsonErrorResponse(
+        c,
+        res.outcome === "unconfigured" ? 503 : 502,
+        "BAD_INPUT",
+        res.description,
+        requestId,
+      );
+    }
+
+    return c.json(
+      successEnvelope({ ok: true, messageId: res.messageId }, requestId),
+      200,
+    );
+  });
+
+  app.get("/api/v1/conversations", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c);
+    if (!auth.ok) return auth.response;
+
+    const query = c.req.query("q") ?? "";
+    const filterRaw = c.req.query("filter") ?? "all";
+    const filter =
+      filterRaw === "unreplied" ||
+      filterRaw === "private" ||
+      filterRaw === "group" ||
+      filterRaw === "gateway"
+        ? filterRaw
+        : "all";
+
+    const conversations = await listConversations({
+      db: auth.db,
+      query,
+      filter,
+      limit: 100,
+    });
+
+    return c.json(successEnvelope({ conversations }, requestId), 200);
+  });
+
+  app.get("/api/v1/conversations/:id/messages", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c);
+    if (!auth.ok) return auth.response;
+
+    const convId = c.req.param("id");
+    const conversation = await getConversationById(auth.db, convId);
+    if (!conversation) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "会话不存在。", requestId);
+    }
+
+    const query = c.req.query("q") ?? "";
+    const messages = await listMessagesForConversation({
+      db: auth.db,
+      conversationId: convId,
+      query,
+      limit: 150,
+    });
+
+    return c.json(
+      successEnvelope({ conversation, messages }, requestId),
+      200,
+    );
+  });
+
+  app.post("/api/v1/conversations/:id/reply", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c, { requireWritable: true });
+    if (!auth.ok) return auth.response;
+
+    const convId = c.req.param("id");
+    const conversation = await getConversationById(auth.db, convId);
+    if (!conversation) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "会话不存在。", requestId);
+    }
+
+    let body: { text?: string };
+    try {
+      body = (await c.req.json()) as { text?: string };
+    } catch {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的 JSON 请求体。", requestId);
+    }
+
+    const text = body.text?.trim() ?? "";
+    if (!text) {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "回复内容不能为空。", requestId);
+    }
+    if (text.length > 4000) {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "单条消息长度不能超过 4000 字符。", requestId);
+    }
+
+    if (!conversation.externalChatId) {
+      return jsonErrorResponse(
+        c,
+        422,
+        "ROUTE_NOT_READY",
+        "该会话缺少 Telegram 目标会话 ID，无法发送回复。",
+        requestId,
+      );
+    }
+
+    const [installRes, activeBot] = await Promise.all([
+      readInstallationState(auth.db),
+      getActiveBot(auth.db),
+    ]);
+    const targetBotId = conversation.botId ?? activeBot?.id ?? null;
+    if (!targetBotId) {
+      return jsonErrorResponse(
+        c,
+        503,
+        "BOT_NOT_CONFIGURED",
+        "当前未配置可用的机器人。",
+        requestId,
+        true,
+      );
+    }
+
+    let syncAdminChatId: string | null = null;
+    let syncAdminTopicId: string | null = null;
+    let syncAdminPrefix: string | null = null;
+    let targetTopicId = conversation.externalTopicId;
+
+    if (conversation.channelType === "telegram_private" && conversation.peerUserId) {
+      const contact = await getPrivateContactByVisitor(
+        auth.db,
+        targetBotId,
+        conversation.peerUserId,
+      );
+      if (contact?.isBlocked) {
+        return jsonErrorResponse(
+          c,
+          409,
+          "CONFLICT",
+          "该访客当前处于黑名单状态，请先解除拉黑后再回复。",
+          requestId,
+        );
+      }
+      if (contact) {
+        targetTopicId = contact.visitorTopicId;
+        if (installRes.installation?.adminPrivateChatId) {
+          syncAdminChatId = installRes.installation.adminPrivateChatId;
+          syncAdminTopicId = contact.adminTopicId;
+          syncAdminPrefix = contact.adminTopicId
+            ? "[Web 回复]"
+            : `[Web 回复 → ${conversation.title}]`;
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const messageId = await recordMessage({
+      db: auth.db,
+      conversationId: conversation.id,
+      direction: "outbound",
+      sourceChannel: "web",
+      senderType: "admin",
+      senderId: installRes.installation?.adminTgUserId ?? "owner",
+      senderName: "管理员 (Web)",
+      bodyText: text,
+      telegramChatId: conversation.externalChatId,
+      telegramTopicId: targetTopicId,
+      marksReplied: false, // Marked replied ONLY after actual delivery succeeds
+      nowIso,
+    });
+
+    const jobPayload: DispatchJobPayload = {
+      mode: "create",
+      runtimeEpoch: installRes.installation?.runtimeEpoch ?? 1,
+      targets: {
+        primary: {
+          targetKey: "primary",
+          routeKey: "web.message_center",
+          chatId: conversation.externalChatId,
+          topicId: targetTopicId,
+          text,
+          parseMode: null,
+          disableWebPagePreview: true,
+        },
+      },
+      conversationMeta: {
+        conversationId: conversation.id,
+        markRepliedOnTargetKey:
+          conversation.channelType === "telegram_private" ? "primary" : undefined,
+        syncAdminChatId,
+        syncAdminTopicId,
+        syncAdminPrefix,
+      },
+    };
+
+    const created = await createDeliveryJob({
+      db: auth.db,
+      serviceKey: "web_console",
+      idempotencyKey: `web_reply:${messageId}`,
+      botId: targetBotId,
+      jobKind: "web_reply",
+      messageId,
+      payload: jobPayload as unknown as Record<string, unknown>,
+      targets: [{ targetKey: "primary", targetType: "telegram_chat" }],
+    });
+
+    if (!created.ok) {
+      return jsonErrorResponse(c, 409, "IDEMPOTENCY_CONFLICT", created.message, requestId);
+    }
+
+    await linkMessageDeliveryJob(auth.db, messageId, created.jobId);
+
+    if (!installRes.installation?.automationPaused) {
+      await processDeliveryOutbox({
+        db: auth.db,
+        env: c.env,
+        executor: createGatewayTargetExecutor({
+          db: auth.db,
+          env: c.env,
+          emailTransport: options?.emailTransport,
+        }),
+        transport: options?.transport,
+        emailTransport: options?.emailTransport,
+        limit: 5,
+      });
+    }
+
+    const updatedMessages = await listMessagesForConversation({
+      db: auth.db,
+      conversationId: conversation.id,
+      limit: 1,
+    });
+
+    return c.json(
+      successEnvelope(
+        {
+          messageId,
+          jobId: created.jobId,
+          message: updatedMessages[0] ?? null,
+        },
+        requestId,
+      ),
+      200,
+    );
+  });
+
+  app.patch("/api/v1/messages/:id/retention", async (c) => {
+    const requestId = c.get("requestId");
+    const auth = await requireAdminAuth(c, { requireWritable: true });
+    if (!auth.ok) return auth.response;
+
+    let body: { pinned?: boolean };
+    try {
+      body = (await c.req.json()) as { pinned?: boolean };
+    } catch {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "无效的 JSON 请求体。", requestId);
+    }
+    if (typeof body.pinned !== "boolean") {
+      return jsonErrorResponse(c, 400, "BAD_INPUT", "pinned 必须为布尔值。", requestId);
+    }
+
+    const ok = await setMessagePinnedRetention(
+      auth.db,
+      c.req.param("id"),
+      body.pinned,
+    );
+    if (!ok) {
+      return jsonErrorResponse(c, 404, "NOT_FOUND", "消息不存在。", requestId);
+    }
+
+    return c.json(
+      successEnvelope({ id: c.req.param("id"), isPinnedRetention: body.pinned }, requestId),
+      200,
+    );
   });
 }

@@ -7,6 +7,7 @@ export interface WorkerBindings {
   DB?: D1Database;
   ASSETS?: Fetcher;
   MEDIA_BUCKET?: R2Bucket;
+  SEND_EMAIL?: SendEmail;
   APP_ENV?: string;
   APP_VERSION?: string;
   EXPECTED_SCHEMA_VERSION?: string;

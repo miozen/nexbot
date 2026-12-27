@@ -11,6 +11,12 @@ import {
   type PrivateContactRecord,
 } from "../db/contacts";
 import { readSystemSettings } from "../db/installation";
+import {
+  buildPrivateContactConversationKey,
+  markConversationReplied,
+  recordMessage,
+  upsertConversation,
+} from "../db/messages";
 import { upsertChatTarget } from "../db/routes";
 import type { TelegramApiClient } from "../telegram/client";
 
@@ -289,6 +295,48 @@ export async function handleVisitorToAdminContact(params: {
     return { status: "done", purgeSensitiveText: true };
   }
 
+  // Persist valid visitor message into unified conversations + messages (excludes commands)
+  const isCommandOnly = event.eventType === "command";
+  const convKey = buildPrivateContactConversationKey(bot.id, actor.tgUserId);
+  const conversationId = await upsertConversation({
+    db,
+    botId: bot.id,
+    channelType: "telegram_private",
+    conversationKey: convKey,
+    externalChatId: chat.chatId,
+    externalTopicId: chat.topicId,
+    peerUserId: actor.tgUserId,
+    peerUsername: actor.tgUsername,
+    title: displayName,
+    subtitle: actor.tgUsername
+      ? `Telegram · 私聊 (@${actor.tgUsername})`
+      : "Telegram · 私聊",
+    nowIso: now.toISOString(),
+  });
+
+  if (event.message && !isCommandOnly) {
+    await recordMessage({
+      db,
+      conversationId,
+      direction: "inbound",
+      sourceChannel: "telegram",
+      senderType: "visitor",
+      senderId: actor.tgUserId,
+      senderName: displayName,
+      bodyText: event.message.text ?? "",
+      mediaMeta: event.message.media.map((m) => ({
+        kind: m.kind,
+        filename: m.filename,
+        mimeType: m.mimeType,
+      })),
+      telegramChatId: chat.chatId,
+      telegramTopicId: chat.topicId,
+      telegramMessageId: event.message.messageId,
+      marksUnrepliedInbound: true,
+      nowIso: now.toISOString(),
+    });
+  }
+
   let relayRes = await relayMessagePayload({
     client,
     targetChatId: installation.adminPrivateChatId,
@@ -386,7 +434,48 @@ export async function handleAdminTopicToVisitorRelay(params: {
     });
   }
 
-  if (!relayRes.ok && installation.adminPrivateChatId) {
+  if (relayRes.ok) {
+    const convKey = buildPrivateContactConversationKey(
+      contact.botId,
+      contact.visitorTgUserId,
+    );
+    const convId = await upsertConversation({
+      db,
+      botId: contact.botId,
+      channelType: "telegram_private",
+      conversationKey: convKey,
+      externalChatId: contact.visitorTgUserId,
+      externalTopicId: contact.visitorTopicId,
+      peerUserId: contact.visitorTgUserId,
+      peerUsername: contact.visitorUsername,
+      title: contact.visitorDisplayName || `访客 ${contact.visitorTgUserId.slice(-4)}`,
+      subtitle: contact.visitorUsername
+        ? `Telegram · 私聊 (@${contact.visitorUsername})`
+        : "Telegram · 私聊",
+    });
+    const nowIso = new Date().toISOString();
+    await recordMessage({
+      db,
+      conversationId: convId,
+      direction: "outbound",
+      sourceChannel: "telegram",
+      senderType: "admin",
+      senderId: event.actor?.tgUserId ?? null,
+      senderName: event.actor?.tgDisplayName || "管理员",
+      bodyText: event.message?.text ?? "",
+      mediaMeta: (event.message?.media ?? []).map((m) => ({
+        kind: m.kind,
+        filename: m.filename,
+        mimeType: m.mimeType,
+      })),
+      telegramChatId: contact.visitorTgUserId,
+      telegramTopicId: contact.visitorTopicId,
+      telegramMessageId: relayRes.sentMessageId,
+      marksReplied: true,
+      nowIso,
+    });
+    await markConversationReplied(db, convId, nowIso);
+  } else if (installation.adminPrivateChatId) {
     const blockedHint =
       relayRes.errorCode === 403
         ? "访客已屏蔽机器人或不可达，消息未能送达。"

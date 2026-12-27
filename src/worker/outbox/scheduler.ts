@@ -14,9 +14,14 @@ import {
   releaseJobLease,
 } from "../db/installation";
 import { cleanupExpiredEphemeralMedia } from "../db/media";
+import {
+  checkAndSendUnrepliedReminders,
+  cleanupExpiredMessages,
+} from "../db/messages";
 import { cleanupExpiredDeliveryJobs } from "../db/outbox";
 import { processDueTrackedMessageDeletions } from "../db/trackedMessages";
 import { cleanupExpiredNexBridgeSessions } from "../modules/nexbridge/store";
+import type { EmailTransport } from "../email/client";
 import { resolveRuntimeConfig, type WorkerBindings } from "../env";
 import type { TelegramTransport } from "../telegram/client";
 import type { InboundEventProcessor } from "../telegram/webhook";
@@ -45,6 +50,7 @@ export async function runScheduledMaintenanceCycle(params: {
   inboundProcessor?: InboundEventProcessor;
   targetExecutor?: TargetExecutor;
   transport?: TelegramTransport;
+  emailTransport?: EmailTransport;
   now?: Date;
 }): Promise<ScheduledCycleResult> {
   const runtime = resolveRuntimeConfig(params.env);
@@ -173,6 +179,7 @@ export async function runScheduledMaintenanceCycle(params: {
         env: params.env,
         executor: params.targetExecutor,
         transport: params.transport,
+        emailTransport: params.emailTransport,
         limit: 10,
         now,
       });
@@ -187,14 +194,18 @@ export async function runScheduledMaintenanceCycle(params: {
       }
     }
 
-    // 3. Bounded retention cleanup honoring NB-02 §5.1 provisional defaults
+    // 3. Bounded retention cleanup & unreplied private-message email reminders
     if (params.runKind !== "manual_outbox") {
       const settings = await db
         .prepare(
-          `SELECT inbound_retention_days, job_retention_days
+          `SELECT inbound_retention_days, job_retention_days, message_retention_days
            FROM system_settings WHERE id = 1 LIMIT 1`,
         )
-        .first<{ inbound_retention_days: number; job_retention_days: number }>();
+        .first<{
+          inbound_retention_days: number;
+          job_retention_days: number;
+          message_retention_days: number;
+        }>();
 
       await Promise.all([
         cleanupExpiredInboundEvents({
@@ -213,6 +224,12 @@ export async function runScheduledMaintenanceCycle(params: {
           db,
           retentionDays: settings?.job_retention_days ?? 30,
           limit: 50,
+          now,
+        }),
+        cleanupExpiredMessages({
+          db,
+          retentionDays: settings?.message_retention_days ?? 90,
+          limit: 100,
           now,
         }),
         cleanupExpiredCallbackTokens({
@@ -240,6 +257,12 @@ export async function runScheduledMaintenanceCycle(params: {
           db,
           env: params.env,
           transport: params.transport,
+          now,
+        }),
+        checkAndSendUnrepliedReminders({
+          db,
+          env: params.env,
+          emailTransport: params.emailTransport,
           now,
         }),
       ]);

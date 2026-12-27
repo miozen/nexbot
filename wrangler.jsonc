@@ -26,12 +26,19 @@
   "triggers": {
     "crons": ["*/5 * * * *"]
   },
+  // Cloudflare native Email Routing send_email binding.
+  // Sender/recipient addresses are configured in Admin Settings (not committed to Git).
+  "send_email": [
+    {
+      "name": "SEND_EMAIL"
+    }
+  ],
   // Non-sensitive runtime defaults.
   // Secrets (ADMIN_BOOTSTRAP_SECRET, ADMIN_RECOVERY_SECRET, NEXBOT_CREDENTIALS_KEY,
   // MEMOS_TOKEN, BACKUP_ENCRYPTION_KEY, etc.) MUST ONLY be configured via Cloudflare Secrets or local .dev.vars.
   "vars": {
     "APP_ENV": "production",
     "APP_VERSION": "0.1.0",
-    "EXPECTED_SCHEMA_VERSION": "9"
+    "EXPECTED_SCHEMA_VERSION": "10"
   }
 }

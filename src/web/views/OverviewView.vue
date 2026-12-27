@@ -16,6 +16,9 @@ interface OverviewData {
     automationPaused: boolean;
     contactEnabled: boolean;
     adminBound: boolean;
+    emailEnabled?: boolean;
+    emailBindingAvailable?: boolean;
+    unrepliedRemindEnabled?: boolean;
   };
   setup?: {
     hasActiveBot: boolean;
@@ -30,6 +33,8 @@ interface OverviewData {
     unknownJobs: number;
     deadJobs: number;
     inFlightJobs: number;
+    unrepliedConversations?: number;
+    totalMessages?: number;
   };
   lastCron: {
     id: string;
@@ -259,6 +264,41 @@ onMounted(() => {
       </section>
 
       <section class="kpi-grid">
+        <article class="kpi-card">
+          <div class="kpi-label">消息中心 / 待回复私信</div>
+          <div class="kpi-value">
+            {{ data.kpi.unrepliedConversations ?? 0 }}
+            <span style="font-size: 0.85rem; font-weight: 500; color: var(--muted)">
+              / 共 {{ data.kpi.totalMessages ?? 0 }} 条
+            </span>
+          </div>
+          <div class="kpi-sub">
+            <button
+              class="link-btn"
+              type="button"
+              @click="emit('navigate', 'messages')"
+            >
+              前往消息中心 →
+            </button>
+          </div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-label">Email 渠道状态</div>
+          <div class="kpi-value">
+            {{ data.flags.emailEnabled ? "已启用" : "未启用" }}
+          </div>
+          <div class="kpi-sub">
+            {{ data.flags.emailBindingAvailable ? "SEND_EMAIL 已绑定" : "SEND_EMAIL 未绑定" }}
+            ·
+            <button
+              class="link-btn"
+              type="button"
+              @click="emit('navigate', 'email')"
+            >
+              配置
+            </button>
+          </div>
+        </article>
         <article class="kpi-card">
           <div class="kpi-label">当前主用机器人</div>
           <div class="kpi-value">
