@@ -401,7 +401,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="stack">
+  <div class="stack page-flex-fill">
     <header class="card-header">
       <div>
         <h2 class="title">消息去向</h2>
@@ -432,7 +432,7 @@ onMounted(() => {
       </div>
     </section>
 
-    <section class="card stack">
+    <section class="card stack card-flex-fill">
       <div class="card-header">
         <h3 class="section-title">已配置的消息去向（{{ routes.length }}）</h3>
       </div>
@@ -440,7 +440,7 @@ onMounted(() => {
       <p v-if="routes.length === 0" class="notice">
         暂无消息去向规则。点击上方任意场景卡片即可快速开始配置。
       </p>
-      <div v-else class="table-wrap table-scroll">
+      <div v-else class="table-wrap table-scroll-fill">
         <table class="data-table">
           <thead>
             <tr>

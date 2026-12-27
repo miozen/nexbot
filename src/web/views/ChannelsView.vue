@@ -106,7 +106,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="stack">
+  <div class="stack page-flex-fill">
     <div class="subtab-bar">
       <button
         type="button"
@@ -134,18 +134,19 @@ onMounted(() => {
       </button>
     </div>
 
-    <BotsView
-      v-if="activeTab === 'bots'"
-      @notify="(k, m) => emit('notify', k, m)"
-      @changed="emit('changed')"
-    />
+    <div v-if="activeTab === 'bots'" class="page-flex-scroll">
+      <BotsView
+        @notify="(k, m) => emit('notify', k, m)"
+        @changed="emit('changed')"
+      />
+    </div>
 
     <ChatsView
       v-else-if="activeTab === 'chats'"
       @notify="(k, m) => emit('notify', k, m)"
     />
 
-    <div v-else class="stack">
+    <div v-else class="stack page-flex-scroll">
       <header class="card-header">
         <div>
           <h2 class="title">Email 发送与超时未回复提醒</h2>
