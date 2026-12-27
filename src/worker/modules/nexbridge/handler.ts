@@ -516,6 +516,10 @@ export function createNexBridgeTargetExecutor(params: {
   const { db, env, serviceFetch } = params;
 
   return async ({ job, target, client, payload }): Promise<TargetExecutionResult> => {
+    if (!client || !job.bot_id) {
+      return { status: "failed", detail: "归属机器人未配置、凭据不可解或已停用。" };
+    }
+    const botId = job.bot_id;
     const sessionId = String(payload.sessionId ?? "");
     const visibility: "PUBLIC" | "PRIVATE" =
       payload.visibility === "PUBLIC" ? "PUBLIC" : "PRIVATE";
@@ -571,7 +575,7 @@ export function createNexBridgeTargetExecutor(params: {
         const dispatchRes = await dispatchRichTelegramMessage({
           db,
           client,
-          botId: job.bot_id,
+          botId,
           serviceKey: NEXBRIDGE_SERVICE_KEY,
           chatId: route.targetChatId,
           topicId: route.targetTopicId,

@@ -3,6 +3,7 @@ import { evaluateSchemaCompatibility } from "../../domain/system/schema";
 import type { HealthStatusData, SchemaHealthState } from "../../shared/api";
 import { registerAdminRoutes } from "../admin/routes";
 import { readInstallationState } from "../db/installation";
+import type { EmailTransport } from "../email/client";
 import { resolveRuntimeConfig, type WorkerBindings } from "../env";
 import type { ServiceFetchFn } from "../gateway/dispatcher";
 import { createDefaultInboundRouter } from "../routing/inboundRouter";
@@ -26,6 +27,7 @@ export type NexBotHonoApp = Hono<{
 export function createApp(options?: {
   inboundProcessor?: InboundEventProcessor | null;
   transport?: TelegramTransport;
+  emailTransport?: EmailTransport;
   serviceFetch?: ServiceFetchFn;
   syncTimeoutMs?: number;
 }): NexBotHonoApp {
@@ -150,10 +152,16 @@ export function createApp(options?: {
   });
 
   // Admin Console API (/api/v1/*)
-  registerAdminRoutes(app, { transport: options?.transport });
+  registerAdminRoutes(app, {
+    transport: options?.transport,
+    emailTransport: options?.emailTransport,
+  });
 
   // Gateway service integration API (/api/gw/v1/*)
-  registerGatewayRoutes(app, { transport: options?.transport });
+  registerGatewayRoutes(app, {
+    transport: options?.transport,
+    emailTransport: options?.emailTransport,
+  });
 
   app.all("/api/*", (c) => {
     return jsonErrorResponse(

@@ -132,6 +132,13 @@ export interface SystemSettingsRecord {
   inboundRetentionDays: number;
   ephemeralMediaRetentionHours: number;
   jobRetentionDays: number;
+  messageRetentionDays: number;
+  emailEnabled: boolean;
+  emailFrom: string;
+  emailTo: string;
+  failureAlertEmailEnabled: boolean;
+  unrepliedRemindEnabled: boolean;
+  unrepliedRemindMinutes: number;
 }
 
 export async function readSystemSettings(
@@ -141,7 +148,10 @@ export async function readSystemSettings(
     .prepare(
       `SELECT timezone, theme, contact_enabled, contact_rate_limit_per_min,
               contact_rate_limit_per_hour, inbound_retention_days,
-              ephemeral_media_retention_hours, job_retention_days
+              ephemeral_media_retention_hours, job_retention_days,
+              message_retention_days, email_enabled, email_from, email_to,
+              failure_alert_email_enabled, unreplied_remind_enabled,
+              unreplied_remind_minutes
        FROM system_settings WHERE id = 1 LIMIT 1`,
     )
     .first<{
@@ -153,6 +163,13 @@ export async function readSystemSettings(
       inbound_retention_days: number;
       ephemeral_media_retention_hours: number;
       job_retention_days: number;
+      message_retention_days: number;
+      email_enabled: number;
+      email_from: string;
+      email_to: string;
+      failure_alert_email_enabled: number;
+      unreplied_remind_enabled: number;
+      unreplied_remind_minutes: number;
     }>();
 
   if (!row) {
@@ -165,6 +182,13 @@ export async function readSystemSettings(
       inboundRetentionDays: 7,
       ephemeralMediaRetentionHours: 24,
       jobRetentionDays: 30,
+      messageRetentionDays: 90,
+      emailEnabled: false,
+      emailFrom: "",
+      emailTo: "",
+      failureAlertEmailEnabled: false,
+      unrepliedRemindEnabled: false,
+      unrepliedRemindMinutes: 15,
     };
   }
 
@@ -177,5 +201,12 @@ export async function readSystemSettings(
     inboundRetentionDays: row.inbound_retention_days,
     ephemeralMediaRetentionHours: row.ephemeral_media_retention_hours,
     jobRetentionDays: row.job_retention_days,
+    messageRetentionDays: row.message_retention_days ?? 90,
+    emailEnabled: row.email_enabled === 1,
+    emailFrom: row.email_from ?? "",
+    emailTo: row.email_to ?? "",
+    failureAlertEmailEnabled: row.failure_alert_email_enabled === 1,
+    unrepliedRemindEnabled: row.unreplied_remind_enabled === 1,
+    unrepliedRemindMinutes: row.unreplied_remind_minutes ?? 15,
   };
 }

@@ -18,9 +18,10 @@ export interface DeliveryJobRow {
   service_key: string;
   idempotency_key: string;
   request_hash: string;
-  bot_id: string;
+  bot_id: string | null;
   job_kind: DeliveryJobKind;
   logical_message_key: string | null;
+  message_id: string | null;
   status: DeliveryJobStatus;
   attempts: number;
   max_attempts: number;
@@ -82,9 +83,10 @@ export async function createDeliveryJob(params: {
   db: D1Database;
   serviceKey: string;
   idempotencyKey: string;
-  botId: string;
+  botId: string | null;
   jobKind: DeliveryJobKind;
   logicalMessageKey?: string | null;
+  messageId?: string | null;
   payload: Record<string, unknown>;
   /** Optional deterministic hash input (excluding random runtime tokens) for idempotency comparison. */
   requestHashInput?: string;
@@ -97,7 +99,7 @@ export async function createDeliveryJob(params: {
   const payloadJson = JSON.stringify(params.payload);
   const requestHash = await sha256Hex(
     params.requestHashInput ??
-      `${params.botId}|${params.jobKind}|${params.logicalMessageKey ?? ""}|${payloadJson}`,
+      `${params.botId ?? ""}|${params.jobKind}|${params.logicalMessageKey ?? ""}|${payloadJson}`,
   );
   const nowIso = new Date().toISOString();
   const jobId = `job_${crypto.randomUUID().slice(0, 12)}`;
@@ -110,9 +112,9 @@ export async function createDeliveryJob(params: {
     .prepare(
       `INSERT OR IGNORE INTO delivery_jobs (
          id, service_key, idempotency_key, request_hash, bot_id, job_kind,
-         logical_message_key, status, attempts, max_attempts, next_attempt_at,
+         logical_message_key, message_id, status, attempts, max_attempts, next_attempt_at,
          payload_json, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)`,
     )
     .bind(
       jobId,
@@ -122,6 +124,7 @@ export async function createDeliveryJob(params: {
       params.botId,
       params.jobKind,
       params.logicalMessageKey ?? null,
+      params.messageId ?? null,
       params.maxAttempts ?? OUTBOX_DEFAULT_MAX_ATTEMPTS,
       nowIso,
       payloadJson,

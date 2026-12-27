@@ -9,12 +9,14 @@ import {
   updateLogicalMessagePinState,
   upsertLogicalMessage,
 } from "../db/logicalMessages";
+import { readSystemSettings } from "../db/installation";
 import { loadMediaAssetWithBytes } from "../db/media";
 import type { RouteRecord } from "../db/routes";
 import {
   resolveServiceCallbackSecret,
   type ServiceRecord,
 } from "../db/services";
+import { sendCloudflareEmail, type EmailTransport } from "../email/client";
 import type { WorkerBindings } from "../env";
 import { resolveBuiltinTargetExecutor } from "../modules/registry";
 import type { TargetExecutor } from "../outbox/engine";
@@ -314,14 +316,29 @@ export interface DispatchTargetPayload {
   disableNotification?: boolean;
 }
 
+export interface EmailTargetPayload {
+  targetKey: string;
+  subject: string;
+  text: string;
+  to?: string | null;
+}
+
 export interface DispatchJobPayload {
   mode: "create" | "upsert" | "edit_only" | "pin";
   runtimeEpoch: number;
   targets: Record<string, DispatchTargetPayload>;
+  emailTargets?: Record<string, EmailTargetPayload>;
   pinAction?: {
     logicalMessageKey: string;
     pinned: boolean;
     disableNotification: boolean;
+  };
+  conversationMeta?: {
+    conversationId: string;
+    markRepliedOnTargetKey?: string;
+    syncAdminChatId?: string | null;
+    syncAdminTopicId?: string | null;
+    syncAdminPrefix?: string | null;
   };
 }
 
@@ -347,10 +364,11 @@ export function createGatewayTargetExecutor(params: {
   db: D1Database;
   env: WorkerBindings;
   serviceFetch?: ServiceFetchFn;
+  emailTransport?: EmailTransport;
 }): TargetExecutor {
-  const { db, env, serviceFetch } = params;
+  const { db, env, serviceFetch, emailTransport } = params;
 
-  return async ({ job, target, client, payload }) => {
+  return async ({ job, target, client, payload, emailTransport: callEmailTransport }) => {
     const builtinExec = resolveBuiltinTargetExecutor({
       serviceKey: job.service_key,
       db,
@@ -358,10 +376,55 @@ export function createGatewayTargetExecutor(params: {
       serviceFetch,
     });
     if (builtinExec) {
-      return builtinExec({ job, target, client, payload });
+      return builtinExec({ job, target, client, payload, emailTransport: callEmailTransport ?? emailTransport });
     }
 
     const typed = payload as unknown as DispatchJobPayload;
+
+    // Independent Email channel target (does not require a Telegram bot)
+    if (target.target_type === "email") {
+      const emailSpec = typed.emailTargets?.[target.target_key];
+      if (!emailSpec) {
+        return { status: "failed", detail: `缺少 Email 目标配置：${target.target_key}` };
+      }
+      const settings = await readSystemSettings(db);
+      if (!settings.emailEnabled) {
+        return { status: "failed", detail: "系统未启用 Email 发送渠道。" };
+      }
+      const toAddr = (emailSpec.to?.trim() || settings.emailTo.trim());
+      if (!settings.emailFrom.trim() || !toAddr) {
+        return { status: "failed", detail: "未配置发件人或收件人邮箱地址。" };
+      }
+      if (settings.emailTo.trim() && toAddr.toLowerCase() !== settings.emailTo.trim().toLowerCase()) {
+        return { status: "failed", detail: "收件人邮箱仅限本人已验证的邮箱地址。" };
+      }
+
+      const emailRes = await sendCloudflareEmail({
+        env,
+        transport: callEmailTransport ?? emailTransport,
+        payload: {
+          from: settings.emailFrom,
+          to: toAddr,
+          subject: emailSpec.subject,
+          text: emailSpec.text,
+        },
+      });
+      if (!emailRes.ok) {
+        return {
+          status: emailRes.outcome === "retryable" ? "retry" : "failed",
+          detail: emailRes.description,
+        };
+      }
+      return {
+        status: "sent",
+        externalRef: { emailMessageId: emailRes.messageId, to: toAddr },
+      };
+    }
+
+    if (!client || !job.bot_id) {
+      return { status: "failed", detail: "归属机器人未配置、凭据不可解或已停用。" };
+    }
+    const botId = job.bot_id;
 
     // Case A: Pin / Unpin logical message
     if (job.job_kind === "pin" && typed.pinAction) {
@@ -369,7 +432,7 @@ export function createGatewayTargetExecutor(params: {
         db,
         serviceKey: job.service_key,
         logicalMessageKey: typed.pinAction.logicalMessageKey,
-        botId: job.bot_id,
+        botId,
       });
       if (!lmsg) {
         return { status: "failed", detail: "逻辑消息映射不存在，无法置顶/取消置顶。" };
@@ -403,7 +466,7 @@ export function createGatewayTargetExecutor(params: {
         db,
         serviceKey: job.service_key,
         logicalMessageKey: typed.pinAction.logicalMessageKey,
-        botId: job.bot_id,
+        botId,
         isPinned: typed.pinAction.pinned,
       });
 
@@ -431,7 +494,7 @@ export function createGatewayTargetExecutor(params: {
           db,
           serviceKey: job.service_key,
           logicalMessageKey: logicalKey,
-          botId: job.bot_id,
+          botId,
         })
       : null;
 
@@ -492,7 +555,7 @@ export function createGatewayTargetExecutor(params: {
           db,
           serviceKey: job.service_key,
           logicalMessageKey: existingLogical.logicalMessageKey,
-          botId: job.bot_id,
+          botId,
           isPinned: false,
         });
       }
@@ -513,7 +576,7 @@ export function createGatewayTargetExecutor(params: {
         db,
         serviceKey: job.service_key,
         logicalMessageKey: spec.replyToLogicalMessageKey,
-        botId: job.bot_id,
+        botId,
       });
       replyToMessageId = replyTarget?.primaryMessageId ?? null;
     }
@@ -556,7 +619,7 @@ export function createGatewayTargetExecutor(params: {
           db,
           serviceKey: job.service_key,
           logicalMessageKey: logicalKey,
-          botId: job.bot_id,
+          botId,
           chatId: spec.chatId,
           topicId: spec.topicId,
           primaryMessageId: msgId,
@@ -609,7 +672,7 @@ export function createGatewayTargetExecutor(params: {
     const dispatchRes = await dispatchRichTelegramMessage({
       db,
       client,
-      botId: job.bot_id,
+      botId,
       serviceKey: job.service_key,
       chatId: spec.chatId,
       topicId: spec.topicId,
@@ -659,7 +722,7 @@ export function createGatewayTargetExecutor(params: {
         db,
         serviceKey: job.service_key,
         logicalMessageKey: logicalKey,
-        botId: job.bot_id,
+        botId,
         chatId: spec.chatId,
         topicId: spec.topicId,
         primaryMessageId: dispatchRes.primaryMessageId,
@@ -671,6 +734,45 @@ export function createGatewayTargetExecutor(params: {
       });
     }
 
+    // Post-commit sync: record telegram_message_id on messages row, mark conversation replied,
+    // and optionally mirror Web reply into admin Telegram topic for two-way consistency.
+    const afterPersist = async () => {
+      const nowIso = new Date().toISOString();
+      if (job.message_id && target.target_key === "primary") {
+        await db
+          .prepare(
+            `UPDATE messages
+             SET telegram_message_id = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .bind(dispatchRes.primaryMessageId, nowIso, job.message_id)
+          .run();
+      }
+      const meta = typed.conversationMeta;
+      if (meta && meta.markRepliedOnTargetKey === target.target_key) {
+        await db
+          .prepare(
+            `UPDATE conversations
+             SET last_replied_at = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .bind(nowIso, nowIso, meta.conversationId)
+          .run();
+
+        if (meta.syncAdminChatId) {
+          const mirrorText = meta.syncAdminPrefix
+            ? `${meta.syncAdminPrefix}\n${spec.text}`
+            : spec.text;
+          await client.sendMessage({
+            chatId: meta.syncAdminChatId,
+            topicId: meta.syncAdminTopicId ?? null,
+            text: mirrorText,
+            parseMode: null,
+          });
+        }
+      }
+    };
+
     return {
       status: "sent",
       externalRef: {
@@ -678,6 +780,7 @@ export function createGatewayTargetExecutor(params: {
         chunkMessageIds: dispatchRes.chunkMessageIds,
         pinned,
       },
+      afterPersist,
     };
   };
 }

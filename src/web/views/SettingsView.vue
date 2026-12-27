@@ -16,6 +16,7 @@ const automationPaused = ref(false);
 const inboundRetentionDays = ref(7);
 const ephemeralMediaRetentionHours = ref(24);
 const jobRetentionDays = ref(30);
+const messageRetentionDays = ref(90);
 const adminTgUserId = ref("");
 const adminPrivateChatId = ref("");
 const bindCodeResult = ref<{ code: string; expiresAt: string } | null>(null);
@@ -41,6 +42,7 @@ async function load(): Promise<void> {
         inboundRetentionDays: number;
         ephemeralMediaRetentionHours: number;
         jobRetentionDays: number;
+        messageRetentionDays: number;
       };
     }>("/api/v1/settings");
 
@@ -49,6 +51,7 @@ async function load(): Promise<void> {
     inboundRetentionDays.value = res.settings.inboundRetentionDays;
     ephemeralMediaRetentionHours.value = res.settings.ephemeralMediaRetentionHours;
     jobRetentionDays.value = res.settings.jobRetentionDays;
+    messageRetentionDays.value = res.settings.messageRetentionDays ?? 90;
 
     if (res.installation) {
       maintenanceMode.value = res.installation.maintenanceMode;
@@ -74,6 +77,7 @@ async function saveSettings(): Promise<void> {
         inboundRetentionDays: Number(inboundRetentionDays.value) || 7,
         ephemeralMediaRetentionHours: Number(ephemeralMediaRetentionHours.value) || 24,
         jobRetentionDays: Number(jobRetentionDays.value) || 30,
+        messageRetentionDays: Number(messageRetentionDays.value) || 90,
         adminTgUserId: adminTgUserId.value || null,
         adminPrivateChatId: adminPrivateChatId.value || null,
       },
@@ -238,6 +242,10 @@ onMounted(() => {
           <label class="field">
             <span>入站记录保留天数</span>
             <input v-model.number="inboundRetentionDays" type="number" min="1" />
+          </label>
+          <label class="field">
+            <span>消息中心普通消息保留天数（默认 90 天；已标长期保留及未完成投递除外）</span>
+            <input v-model.number="messageRetentionDays" type="number" min="1" />
           </label>
           <label class="field">
             <span>临时媒体保留小时</span>

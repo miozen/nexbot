@@ -5,6 +5,7 @@ import { getActiveBot, resolveBotCredentialsById } from "../db/bots";
 import {
   acquireJobLease,
   readInstallationState,
+  readSystemSettings,
   releaseJobLease,
 } from "../db/installation";
 import {
@@ -13,6 +14,7 @@ import {
   type DeliveryTargetRow,
 } from "../db/outbox";
 import { trackMessagesIfConfigured } from "../db/trackedMessages";
+import { sendCloudflareEmail, type EmailTransport } from "../email/client";
 import type { WorkerBindings } from "../env";
 import { TelegramApiClient, type TelegramTransport } from "../telegram/client";
 
@@ -28,8 +30,9 @@ export interface TargetExecutionResult {
 export type TargetExecutor = (params: {
   job: DeliveryJobRow;
   target: DeliveryTargetRow;
-  client: TelegramApiClient;
+  client: TelegramApiClient | null;
   payload: Record<string, unknown>;
+  emailTransport?: EmailTransport;
 }) => Promise<TargetExecutionResult>;
 
 export interface OutboxProcessSummary {
@@ -55,6 +58,7 @@ const CREATION_JOB_KINDS = new Set([
   "upsert",
   "multi_target",
   "contact_relay",
+  "web_reply",
 ]);
 
 async function sendDeliveryFailureAlert(params: {
@@ -62,22 +66,15 @@ async function sendDeliveryFailureAlert(params: {
   env: WorkerBindings;
   alerts: FailureAlertItem[];
   transport?: TelegramTransport;
+  emailTransport?: EmailTransport;
 }): Promise<void> {
   if (params.alerts.length === 0) return;
   try {
-    const [installRes, activeBot] = await Promise.all([
+    const [installRes, activeBot, settings] = await Promise.all([
       readInstallationState(params.db),
       getActiveBot(params.db),
+      readSystemSettings(params.db),
     ]);
-    const adminChatId = installRes.installation?.adminPrivateChatId;
-    if (!adminChatId || !activeBot) return;
-
-    const creds = await resolveBotCredentialsById(
-      params.db,
-      params.env,
-      activeBot.id,
-    );
-    if (!creds || creds.bot.status === "disabled") return;
 
     const svcRows = await params.db
       .prepare(`SELECT service_key, display_name FROM services`)
@@ -97,18 +94,55 @@ async function sendDeliveryFailureAlert(params: {
 
     const text = `⚠️ NexBot 投递异常提醒（共 ${params.alerts.length} 条）\n\n${lines.join("\n")}`;
 
-    const alertClient = new TelegramApiClient({
-      botToken: creds.botToken,
-      baseUrl: params.env.TELEGRAM_API_BASE_URL,
-      transport: params.transport,
-    });
-    const res = await alertClient.sendMessage({
-      chatId: adminChatId,
-      text,
-      parseMode: null,
-    });
-    if (!res.ok) {
-      console.error("[outbox] Failed to send delivery failure alert:", res.description);
+    let telegramAlertSent = false;
+    const adminChatId = installRes.installation?.adminPrivateChatId;
+    if (adminChatId && activeBot) {
+      const creds = await resolveBotCredentialsById(
+        params.db,
+        params.env,
+        activeBot.id,
+      );
+      if (creds && creds.bot.status !== "disabled") {
+        const alertClient = new TelegramApiClient({
+          botToken: creds.botToken,
+          baseUrl: params.env.TELEGRAM_API_BASE_URL,
+          transport: params.transport,
+        });
+        const res = await alertClient.sendMessage({
+          chatId: adminChatId,
+          text,
+          parseMode: null,
+        });
+        if (res.ok) {
+          telegramAlertSent = true;
+        } else {
+          console.error("[outbox] Failed to send delivery failure alert:", res.description);
+        }
+      }
+    }
+
+    // Email fallback / companion notification when enabled in settings
+    if (
+      settings.failureAlertEmailEnabled &&
+      settings.emailEnabled &&
+      settings.emailFrom &&
+      settings.emailTo
+    ) {
+      const emailRes = await sendCloudflareEmail({
+        env: params.env,
+        transport: params.emailTransport,
+        payload: {
+          from: settings.emailFrom,
+          to: settings.emailTo,
+          subject: `NexBot 投递异常提醒（${params.alerts.length} 条）`,
+          text: telegramAlertSent
+            ? text
+            : `${text}\n\n（注：Telegram 告警未能送达，本次由 Email 兜底通知）`,
+        },
+      });
+      if (!emailRes.ok && emailRes.outcome !== "unconfigured") {
+        console.error("[outbox] Failed to send email failure alert:", emailRes.description);
+      }
     }
   } catch (err) {
     console.error("[outbox] Delivery failure alert threw:", err);
@@ -136,7 +170,7 @@ export async function recoverStaleLeasedJobs(
        WHERE status = 'leased'
          AND lease_until IS NOT NULL
          AND lease_until <= ?
-         AND job_kind IN ('send', 'upsert', 'multi_target', 'contact_relay')`,
+         AND job_kind IN ('send', 'upsert', 'multi_target', 'contact_relay', 'web_reply')`,
     )
     .bind(nowIso)
     .all<{ id: string; service_key: string; last_error: string | null }>();
@@ -152,7 +186,7 @@ export async function recoverStaleLeasedJobs(
          WHERE status = 'leased'
            AND lease_until IS NOT NULL
            AND lease_until <= ?
-           AND job_kind IN ('send', 'upsert', 'multi_target', 'contact_relay')`,
+           AND job_kind IN ('send', 'upsert', 'multi_target', 'contact_relay', 'web_reply')`,
       )
       .bind(nowIso, nowIso),
     db
@@ -200,6 +234,7 @@ export async function processDeliveryOutbox(params: {
   env: WorkerBindings;
   executor: TargetExecutor;
   transport?: TelegramTransport;
+  emailTransport?: EmailTransport;
   limit?: number;
   now?: Date;
   /** Internal guard to ensure at most one post-release recheck pass. */
@@ -324,50 +359,32 @@ export async function processDeliveryOutbox(params: {
           continue;
         }
 
-        const creds = await resolveBotCredentialsById(
-          params.db,
-          params.env,
-          job.bot_id,
-        );
-        if (!creds || creds.bot.status === "disabled") {
-          const errMsg = "归属机器人未配置、凭据不可解或已停用";
-          await params.db
-            .prepare(
-              `UPDATE delivery_jobs
-               SET status = 'dead',
-                   attempts = attempts + 1,
-                   lease_until = NULL,
-                   last_error = ?,
-                   completed_at = ?,
-                   updated_at = ?
-               WHERE id = ?`,
-            )
-            .bind(errMsg, nowIso, nowIso, job.id)
-            .run();
-          summary.dead += 1;
-          failureAlerts.push({
-            jobId: job.id,
-            serviceKey: job.service_key,
-            status: "dead",
-            errorSummary: errMsg,
-          });
-          continue;
-        }
+        const creds = job.bot_id
+          ? await resolveBotCredentialsById(params.db, params.env, job.bot_id)
+          : null;
+        const activeBotCreds =
+          creds && creds.bot.status !== "disabled" ? creds : null;
+        const sensitiveSecrets = activeBotCreds
+          ? [activeBotCreds.botToken, activeBotCreds.webhookSecret]
+          : [];
 
-        const client = new TelegramApiClient({
-          botToken: creds.botToken,
-          baseUrl: params.env.TELEGRAM_API_BASE_URL,
-          transport: params.transport,
-          onMessagesSent: async ({ chatId, topicId, messageIds }) => {
-            await trackMessagesIfConfigured({
-              db: params.db,
-              botId: job.bot_id,
-              chatId,
-              topicId,
-              messageIds,
-            });
-          },
-        });
+        const client =
+          activeBotCreds && job.bot_id
+            ? new TelegramApiClient({
+                botToken: activeBotCreds.botToken,
+                baseUrl: params.env.TELEGRAM_API_BASE_URL,
+                transport: params.transport,
+                onMessagesSent: async ({ chatId, topicId, messageIds }) => {
+                  await trackMessagesIfConfigured({
+                    db: params.db,
+                    botId: job.bot_id!,
+                    chatId,
+                    topicId,
+                    messageIds,
+                  });
+                },
+              })
+            : null;
 
         let payload: Record<string, unknown> = {};
         try {
@@ -381,7 +398,7 @@ export async function processDeliveryOutbox(params: {
         let maxRetryAfter: number | null = null;
         const finalTargetStatuses: DeliveryTargetStatus[] = [];
         const errorMessages: string[] = [];
-        let lastAfterPersist: (() => Promise<void>) | null = null;
+        const afterPersistHooks: Array<() => Promise<void>> = [];
 
         for (const target of targets) {
           // Never re-execute targets that already succeeded or were skipped!
@@ -391,17 +408,34 @@ export async function processDeliveryOutbox(params: {
           }
 
           let execRes: TargetExecutionResult;
-          try {
-            execRes = await params.executor({ job, target, client, payload });
-          } catch (err) {
-            const msg =
-              err instanceof Error
-                ? err.message
-                : "Target executor threw unexpectedly";
+          const requiresTelegramClient =
+            target.target_type === "telegram_chat" ||
+            target.target_type === "telegram_channel";
+
+          if (requiresTelegramClient && !client) {
             execRes = {
-              status: CREATION_JOB_KINDS.has(job.job_kind) ? "unknown" : "retry",
-              detail: msg,
+              status: "failed",
+              detail: "归属机器人未配置、凭据不可解或已停用",
             };
+          } else {
+            try {
+              execRes = await params.executor({
+                job,
+                target,
+                client,
+                payload,
+                emailTransport: params.emailTransport,
+              });
+            } catch (err) {
+              const msg =
+                err instanceof Error
+                  ? err.message
+                  : "Target executor threw unexpectedly";
+              execRes = {
+                status: CREATION_JOB_KINDS.has(job.job_kind) ? "unknown" : "retry",
+                detail: msg,
+              };
+            }
           }
 
           let resolvedTargetStatus: DeliveryTargetStatus = execRes.status;
@@ -417,10 +451,7 @@ export async function processDeliveryOutbox(params: {
           }
 
           const safeDetail = execRes.detail
-            ? sanitizeSensitiveMessage(execRes.detail, [
-                creds.botToken,
-                creds.webhookSecret,
-              ])
+            ? sanitizeSensitiveMessage(execRes.detail, sensitiveSecrets)
             : null;
           if (
             safeDetail &&
@@ -454,7 +485,7 @@ export async function processDeliveryOutbox(params: {
             .run();
 
           if (execRes.afterPersist) {
-            lastAfterPersist = execRes.afterPersist;
+            afterPersistHooks.push(execRes.afterPersist);
           }
 
           finalTargetStatuses.push(resolvedTargetStatus);
@@ -520,9 +551,9 @@ export async function processDeliveryOutbox(params: {
           )
           .run();
 
-        if (lastAfterPersist) {
+        for (const hook of afterPersistHooks) {
           try {
-            await lastAfterPersist();
+            await hook();
           } catch {
             // Best-effort post-commit hook
           }
@@ -571,6 +602,7 @@ export async function processDeliveryOutbox(params: {
         env: params.env,
         alerts: failureAlerts,
         transport: params.transport,
+        emailTransport: params.emailTransport,
       });
     }
   } finally {

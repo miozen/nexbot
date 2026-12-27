@@ -18,6 +18,11 @@ import {
 } from "../db/contacts";
 import { readInstallationState } from "../db/installation";
 import {
+  buildTelegramChatConversationKey,
+  recordMessage,
+  upsertConversation,
+} from "../db/messages";
+import {
   evaluateRouteAccessPolicy,
   listEnabledInboundRoutes,
   listSubscribedRoutesForChat,
@@ -394,6 +399,64 @@ export function createDefaultInboundRouter(params: {
           event,
         });
       }
+    }
+
+    // Persist non-private-contact inbound chat/topic/group messages into unified Message Center
+    if (
+      event.chat &&
+      event.message &&
+      !(event.chat.chatType === "private" && !isAdmin) &&
+      (event.message.text.trim().length > 0 || event.message.media.length > 0)
+    ) {
+      const channelType = event.chat.topicId
+        ? "telegram_topic"
+        : event.chat.chatType === "channel"
+          ? "telegram_channel"
+          : "telegram_group";
+      const convTitle =
+        event.chat.topicTitle ||
+        event.chat.title ||
+        (event.chat.chatType === "private"
+          ? event.chat.topicId
+            ? `管理员话题 #${event.chat.topicId}`
+            : "管理员私聊"
+          : `会话 ${event.chat.chatId}`);
+      const convId = await upsertConversation({
+        db,
+        botId: creds.bot.id,
+        channelType,
+        conversationKey: buildTelegramChatConversationKey(
+          creds.bot.id,
+          event.chat.chatId,
+          event.chat.topicId,
+        ),
+        externalChatId: event.chat.chatId,
+        externalTopicId: event.chat.topicId,
+        title: convTitle,
+        subtitle: event.chat.topicId
+          ? `Telegram · 话题 #${event.chat.topicId}`
+          : `Telegram · ${event.chat.chatType}`,
+      });
+      await recordMessage({
+        db,
+        conversationId: convId,
+        direction: "inbound",
+        sourceChannel: "telegram",
+        senderType: isAdmin ? "admin" : "visitor",
+        senderId: event.actor?.tgUserId ?? null,
+        senderName: event.actor?.tgDisplayName || (isAdmin ? "管理员" : "成员"),
+        bodyText: event.message.text,
+        mediaMeta: event.message.media.map((m) => ({
+          kind: m.kind,
+          filename: m.filename,
+          mimeType: m.mimeType,
+        })),
+        telegramChatId: event.chat.chatId,
+        telegramTopicId: event.chat.topicId,
+        telegramMessageId: event.message.messageId,
+        inboundEventId: eventId,
+        marksUnrepliedInbound: false,
+      });
     }
 
     // ------------------------------------------------------------------

@@ -79,7 +79,8 @@ export type DeliveryJobKind =
   | "edit"
   | "pin"
   | "multi_target"
-  | "contact_relay";
+  | "contact_relay"
+  | "web_reply";
 
 export type DeliveryJobStatus =
   | "pending"
@@ -95,7 +96,8 @@ export type DeliveryTargetType =
   | "telegram_chat"
   | "telegram_channel"
   | "memos"
-  | "service_webhook";
+  | "service_webhook"
+  | "email";
 
 export type DeliveryTargetStatus =
   | "pending"

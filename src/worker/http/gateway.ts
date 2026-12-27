@@ -10,6 +10,12 @@ import { issueCallbackToken } from "../db/callbacks";
 import { getInboundMediaRef } from "../db/contacts";
 import { checkDatabaseWriteGate, readSystemSettings } from "../db/installation";
 import { getLogicalMessage } from "../db/logicalMessages";
+import {
+  buildTelegramChatConversationKey,
+  linkMessageDeliveryJob,
+  recordMessage,
+  upsertConversation,
+} from "../db/messages";
 import { upsertInlineMediaAsset } from "../db/media";
 import {
   createDeliveryJob,
@@ -31,7 +37,9 @@ import {
   createGatewayTargetExecutor,
   type DispatchJobPayload,
   type DispatchTargetPayload,
+  type EmailTargetPayload,
 } from "../gateway/dispatcher";
+import type { EmailTransport } from "../email/client";
 import { processDeliveryOutbox } from "../outbox/engine";
 import { TelegramApiClient, type TelegramTransport } from "../telegram/client";
 import type { NexBotHonoApp } from "./app";
@@ -75,14 +83,22 @@ interface GatewayDispatchBody {
   };
   targets?: Array<{
     targetKey: string;
+    targetType?: "telegram_chat" | "email";
     routeKey?: string;
     targetChatId?: string | null;
     targetTopicId?: string | null;
+    emailSubject?: string;
+    emailTo?: string | null;
     contentOverride?: {
       text?: string;
       parseMode?: "HTML" | "MarkdownV2" | null;
     };
   }> | null;
+  email?: {
+    subject?: string;
+    text?: string;
+    to?: string | null;
+  } | null;
 }
 
 interface GatewayPinBody {
@@ -152,7 +168,7 @@ async function authenticateGateway(
 
 export function registerGatewayRoutes(
   app: NexBotHonoApp,
-  options?: { transport?: TelegramTransport },
+  options?: { transport?: TelegramTransport; emailTransport?: EmailTransport },
 ): void {
   // 1. POST /api/gw/v1/messages/dispatch
   app.post("/api/gw/v1/messages/dispatch", async (c) => {
@@ -221,8 +237,56 @@ export function registerGatewayRoutes(
       );
     }
 
-    const activeBot = await getActiveBot(db);
-    if (!activeBot) {
+    const rawTargetInputs =
+      body.targets && body.targets.length > 0
+        ? body.targets
+        : body.routeKey || body.targetChatId
+          ? [
+              {
+                targetKey: "primary",
+                targetType: "telegram_chat" as const,
+                routeKey: body.routeKey,
+                targetChatId: body.targetChatId,
+                targetTopicId: body.targetTopicId,
+              },
+            ]
+          : [];
+
+    const telegramTargetInputs = rawTargetInputs.filter(
+      (t) => (t.targetType ?? "telegram_chat") !== "email",
+    );
+    const emailTargetInputs: EmailTargetPayload[] = [];
+    for (const t of rawTargetInputs) {
+      if (t.targetType === "email") {
+        emailTargetInputs.push({
+          targetKey: t.targetKey || "email",
+          subject: t.emailSubject?.trim() || `NexBot · ${service.displayName}`,
+          text: t.contentOverride?.text ?? body.content?.text ?? "",
+          to: t.emailTo ?? null,
+        });
+      }
+    }
+    if (body.email) {
+      emailTargetInputs.push({
+        targetKey: "email",
+        subject: body.email.subject?.trim() || `NexBot · ${service.displayName}`,
+        text: body.email.text ?? body.content?.text ?? "",
+        to: body.email.to ?? null,
+      });
+    }
+
+    if (telegramTargetInputs.length === 0 && emailTargetInputs.length === 0) {
+      return jsonErrorResponse(
+        c,
+        400,
+        "BAD_INPUT",
+        "必须提供 routeKey、targetChatId、email 或非空 targets。",
+        requestId,
+      );
+    }
+
+    const activeBot = telegramTargetInputs.length > 0 ? await getActiveBot(db) : null;
+    if (telegramTargetInputs.length > 0 && !activeBot) {
       return jsonErrorResponse(
         c,
         503,
@@ -233,33 +297,10 @@ export function registerGatewayRoutes(
       );
     }
 
-    const targetInputs =
-      body.targets && body.targets.length > 0
-        ? body.targets
-        : body.routeKey || body.targetChatId
-          ? [
-              {
-                targetKey: "primary",
-                routeKey: body.routeKey,
-                targetChatId: body.targetChatId,
-                targetTopicId: body.targetTopicId,
-              },
-            ]
-          : [];
-
-    if (targetInputs.length === 0) {
-      return jsonErrorResponse(
-        c,
-        400,
-        "BAD_INPUT",
-        "必须提供 routeKey、targetChatId 或非空 targets。",
-        requestId,
-      );
-    }
-
     const text = body.content?.text ?? "";
     const mediaList = body.content?.media ?? [];
-    if (!text.trim() && mediaList.length === 0) {
+    const hasEmailText = emailTargetInputs.some((e) => e.text.trim().length > 0);
+    if (!text.trim() && mediaList.length === 0 && !hasEmailText) {
       return jsonErrorResponse(
         c,
         400,
@@ -286,7 +327,7 @@ export function registerGatewayRoutes(
     const voiceMediaKey =
       mediaList.find((m) => m.type === "voice" && m.mediaKey)?.mediaKey ?? null;
 
-    // Validate scope and route readiness for every target BEFORE issuing any callback tokens
+    // Validate scope and route readiness for every Telegram target BEFORE issuing any callback tokens
     const validatedTargets: Array<{
       targetKey: string;
       routeKey: string;
@@ -296,7 +337,7 @@ export function registerGatewayRoutes(
       parseMode: "HTML" | "MarkdownV2" | null;
     }> = [];
 
-    for (const t of targetInputs) {
+    for (const t of telegramTargetInputs) {
       let route = t.routeKey?.trim()
         ? await getRouteByKey(db, t.routeKey.trim())
         : null;
@@ -351,8 +392,9 @@ export function registerGatewayRoutes(
       });
     }
 
+    const totalTargets = validatedTargets.length + emailTargetInputs.length;
     const jobKind: DeliveryJobKind =
-      targetInputs.length > 1
+      totalTargets > 1
         ? "multi_target"
         : mode === "upsert"
           ? "upsert"
@@ -363,11 +405,12 @@ export function registerGatewayRoutes(
     // Compute deterministic request hash BEFORE issuing random callback tokens
     // so idempotent retries with buttons succeed cleanly without leaking orphan tokens
     const canonicalHashInput = JSON.stringify({
-      botId: activeBot.id,
+      botId: activeBot?.id ?? null,
       jobKind,
       mode,
       logicalMessageKey: body.logicalMessageKey ?? null,
       targets: validatedTargets,
+      emailTargets: emailTargetInputs,
       disableWebPagePreview: body.content?.disableWebPagePreview ?? true,
       photoMediaKeys,
       documentMediaKey,
@@ -407,6 +450,7 @@ export function registerGatewayRoutes(
     }
 
     const resolvedTargets: Record<string, DispatchTargetPayload> = {};
+    const resolvedEmailTargets: Record<string, EmailTargetPayload> = {};
     const jobTargetSpecs: Array<{
       targetKey: string;
       targetType: DeliveryTargetType;
@@ -416,7 +460,7 @@ export function registerGatewayRoutes(
       // Issue opaque callback tokens for buttons on this target
       const issuedTokens: string[] = [];
       let replyMarkup;
-      if (body.buttons && body.buttons.length > 0) {
+      if (body.buttons && body.buttons.length > 0 && activeBot) {
         const kbRows: Array<Array<{ text: string; callbackData: string }>> = [];
         for (const row of body.buttons) {
           const kbRow: Array<{ text: string; callbackData: string }> = [];
@@ -468,19 +512,79 @@ export function registerGatewayRoutes(
       });
     }
 
+    for (const et of emailTargetInputs) {
+      resolvedEmailTargets[et.targetKey] = et;
+      jobTargetSpecs.push({
+        targetKey: et.targetKey,
+        targetType: "email",
+      });
+    }
+
     const jobPayload: DispatchJobPayload = {
       mode,
       runtimeEpoch: gate.installation.runtimeEpoch,
       targets: resolvedTargets,
+      emailTargets:
+        Object.keys(resolvedEmailTargets).length > 0
+          ? resolvedEmailTargets
+          : undefined,
     };
+
+    // Persist unified message record BEFORE creating delivery job (message & delivery separation)
+    let recordedMessageId: string | null = null;
+    if (mode !== "edit_only") {
+      const primaryTg = validatedTargets[0];
+      const primaryEmail = emailTargetInputs[0];
+      const convId =
+        primaryTg && activeBot
+          ? await upsertConversation({
+              db,
+              botId: activeBot.id,
+              channelType: primaryTg.topicId ? "telegram_topic" : "gateway",
+              conversationKey: buildTelegramChatConversationKey(
+                activeBot.id,
+                primaryTg.chatId,
+                primaryTg.topicId,
+              ),
+              externalChatId: primaryTg.chatId,
+              externalTopicId: primaryTg.topicId,
+              title: service.displayName,
+              subtitle: primaryTg.topicId
+                ? `应用消息 · ${primaryTg.routeKey}`
+                : `应用消息 · ${service.serviceKey}`,
+            })
+          : await upsertConversation({
+              db,
+              botId: null,
+              channelType: "gateway",
+              conversationKey: `gateway:${service.serviceKey}`,
+              title: service.displayName,
+              subtitle: "应用消息 · Email",
+            });
+
+      recordedMessageId = await recordMessage({
+        db,
+        conversationId: convId,
+        direction: "outbound",
+        sourceChannel: "gateway",
+        senderType: "service",
+        senderId: service.serviceKey,
+        senderName: service.displayName,
+        bodyText: primaryTg?.text ?? primaryEmail?.text ?? text,
+        mediaMeta: mediaList.map((m) => ({ kind: m.type })),
+        telegramChatId: primaryTg?.chatId ?? null,
+        telegramTopicId: primaryTg?.topicId ?? null,
+      });
+    }
 
     const created = await createDeliveryJob({
       db,
       serviceKey: service.serviceKey,
       idempotencyKey,
-      botId: activeBot.id,
+      botId: activeBot?.id ?? null,
       jobKind,
       logicalMessageKey: body.logicalMessageKey ?? null,
+      messageId: recordedMessageId,
       payload: jobPayload as unknown as Record<string, unknown>,
       requestHashInput: canonicalHashInput,
       targets: jobTargetSpecs,
@@ -496,13 +600,22 @@ export function registerGatewayRoutes(
       );
     }
 
+    if (recordedMessageId) {
+      await linkMessageDeliveryJob(db, recordedMessageId, created.jobId);
+    }
+
     if (!created.replayed && !gate.installation.automationPaused) {
       const waitUntil = getWaitUntil(c);
       const dispatchTask = processDeliveryOutbox({
         db,
         env: c.env,
-        executor: createGatewayTargetExecutor({ db, env: c.env }),
+        executor: createGatewayTargetExecutor({
+          db,
+          env: c.env,
+          emailTransport: options?.emailTransport,
+        }),
         transport: options?.transport,
+        emailTransport: options?.emailTransport,
         limit: 5,
       });
       if (waitUntil) {

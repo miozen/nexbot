@@ -4,24 +4,20 @@ import { apiRequest, setCsrfToken, setUnauthorizedHandler } from "./api/client";
 import FloatingNotice, { type NoticeItem } from "./components/FloatingNotice.vue";
 import NavIcon, { type NavIconName } from "./components/NavIcon.vue";
 import AuthGateView, { type AuthStatusPayload } from "./views/AuthGateView.vue";
-import BotsView from "./views/BotsView.vue";
-import ChatsView from "./views/ChatsView.vue";
-import ContactsView from "./views/ContactsView.vue";
+import ChannelsView from "./views/ChannelsView.vue";
 import JobsView from "./views/JobsView.vue";
+import MessagesView from "./views/MessagesView.vue";
 import OverviewView from "./views/OverviewView.vue";
-import RoutesView from "./views/RoutesView.vue";
+import RoutesHubView from "./views/RoutesHubView.vue";
 import ServicesView from "./views/ServicesView.vue";
 import SettingsView from "./views/SettingsView.vue";
-import TemplatesView from "./views/TemplatesView.vue";
 
 type MenuKey =
   | "overview"
-  | "bots"
-  | "chats"
+  | "messages"
+  | "channels"
   | "services"
   | "routes"
-  | "contacts"
-  | "templates"
   | "jobs"
   | "settings";
 
@@ -30,25 +26,25 @@ const MENU_GROUPS: Array<{
   items: Array<{ key: MenuKey; label: string; icon: NavIconName }>;
 }> = [
   {
-    label: "总览",
-    items: [{ key: "overview", label: "概览", icon: "overview" }],
-  },
-  {
-    label: "配置流程",
+    label: "日常",
     items: [
-      { key: "bots", label: "机器人", icon: "bots" },
-      { key: "chats", label: "收发位置", icon: "chats" },
-      { key: "services", label: "应用", icon: "services" },
-      { key: "contacts", label: "访客私信", icon: "contacts" },
+      { key: "overview", label: "概览", icon: "overview" },
+      { key: "messages", label: "消息中心", icon: "chats" },
     ],
   },
   {
-    label: "运维与高级",
+    label: "网关配置",
     items: [
-      { key: "jobs", label: "任务记录", icon: "jobs" },
+      { key: "channels", label: "渠道管理", icon: "bots" },
+      { key: "services", label: "应用管理", icon: "services" },
+      { key: "routes", label: "路由规则", icon: "routes" },
+    ],
+  },
+  {
+    label: "运维与设置",
+    items: [
+      { key: "jobs", label: "投递记录", icon: "jobs" },
       { key: "settings", label: "系统设置", icon: "settings" },
-      { key: "routes", label: "路由总表", icon: "routes" },
-      { key: "templates", label: "消息模板", icon: "templates" },
     ],
   },
 ];
@@ -56,6 +52,7 @@ const MENU_GROUPS: Array<{
 const loadingStatus = ref(true);
 const authStatus = ref<AuthStatusPayload | null>(null);
 const activeMenu = ref<MenuKey>("overview");
+const channelInitialTab = ref<"bots" | "chats" | "email">("bots");
 const drawerOpen = ref(false);
 const notice = ref<NoticeItem | null>(null);
 let noticeSeq = 0;
@@ -110,7 +107,22 @@ async function logout(): Promise<void> {
 }
 
 function selectMenu(key: string): void {
-  activeMenu.value = key as MenuKey;
+  if (key === "bots") {
+    channelInitialTab.value = "bots";
+    activeMenu.value = "channels";
+  } else if (key === "chats") {
+    channelInitialTab.value = "chats";
+    activeMenu.value = "channels";
+  } else if (key === "email") {
+    channelInitialTab.value = "email";
+    activeMenu.value = "channels";
+  } else if (key === "contacts") {
+    activeMenu.value = "messages";
+  } else if (key === "templates") {
+    activeMenu.value = "routes";
+  } else {
+    activeMenu.value = key as MenuKey;
+  }
   drawerOpen.value = false;
 }
 
@@ -232,29 +244,22 @@ onBeforeUnmount(() => {
           @navigate="selectMenu"
           @notify="pushNotice"
         />
-        <BotsView
-          v-else-if="activeMenu === 'bots'"
+        <MessagesView
+          v-else-if="activeMenu === 'messages'"
+          @notify="pushNotice"
+        />
+        <ChannelsView
+          v-else-if="activeMenu === 'channels'"
+          :initial-tab="channelInitialTab"
           @notify="pushNotice"
           @changed="refreshAuthStatus"
-        />
-        <ChatsView
-          v-else-if="activeMenu === 'chats'"
-          @notify="pushNotice"
         />
         <ServicesView
           v-else-if="activeMenu === 'services'"
           @notify="pushNotice"
         />
-        <RoutesView
+        <RoutesHubView
           v-else-if="activeMenu === 'routes'"
-          @notify="pushNotice"
-        />
-        <ContactsView
-          v-else-if="activeMenu === 'contacts'"
-          @notify="pushNotice"
-        />
-        <TemplatesView
-          v-else-if="activeMenu === 'templates'"
           @notify="pushNotice"
         />
         <JobsView
