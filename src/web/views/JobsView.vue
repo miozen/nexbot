@@ -200,7 +200,7 @@ onMounted(() => {
       </div>
 
       <p v-if="jobs.length === 0" class="notice">当前筛选下无任务记录。</p>
-      <div v-else class="table-wrap">
+      <div v-else class="table-wrap table-scroll">
         <table class="data-table">
           <thead>
             <tr>
@@ -291,7 +291,7 @@ onMounted(() => {
     <section class="card stack">
       <h3 class="section-title">近期定时调度记录</h3>
       <p v-if="jobRuns.length === 0" class="notice">暂无定时调度运行记录。</p>
-      <div v-else class="table-wrap">
+      <div v-else class="table-wrap table-scroll table-scroll-sm">
         <table class="data-table">
           <thead>
             <tr>

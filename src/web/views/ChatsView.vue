@@ -288,7 +288,7 @@ onMounted(() => {
       </p>
 
       <p v-if="filteredChats.length === 0" class="notice">暂无收发位置记录。</p>
-      <div v-else class="table-wrap">
+      <div v-else class="table-wrap table-scroll">
         <table class="data-table">
           <thead>
             <tr>

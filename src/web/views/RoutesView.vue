@@ -440,7 +440,7 @@ onMounted(() => {
       <p v-if="routes.length === 0" class="notice">
         暂无消息去向规则。点击上方任意场景卡片即可快速开始配置。
       </p>
-      <div v-else class="table-wrap">
+      <div v-else class="table-wrap table-scroll">
         <table class="data-table">
           <thead>
             <tr>
