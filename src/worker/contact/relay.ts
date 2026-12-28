@@ -72,7 +72,10 @@ async function relayMessagePayload(params: {
         chatId: params.targetChatId,
         topicId: params.targetTopicId,
         fileId: media.fileId,
-        caption,
+        caption: params.prefixHtml
+          ? `${params.prefixHtml}${caption ? `\n${escapeTelegramHtml(caption)}` : ""}`
+          : caption,
+        parseMode: params.prefixHtml ? "HTML" : null,
       });
       return res.ok
         ? { ok: true, sentMessageId: String(res.result.message_id) }
@@ -84,7 +87,10 @@ async function relayMessagePayload(params: {
         chatId: params.targetChatId,
         topicId: params.targetTopicId,
         fileId: media.fileId,
-        caption,
+        caption: params.prefixHtml
+          ? `${params.prefixHtml}${caption ? `\n${escapeTelegramHtml(caption)}` : ""}`
+          : caption,
+        parseMode: params.prefixHtml ? "HTML" : null,
       });
       return res.ok
         ? { ok: true, sentMessageId: String(res.result.message_id) }
@@ -211,34 +217,79 @@ export async function handleVisitorToAdminContact(params: {
   }
 
   const now = params.now ?? new Date();
-  const [minLimit, hourLimit] = await Promise.all([
-    checkAndIncrementRateLimit({
-      db,
-      bucketKey: `contact:min:${bot.id}:${actor.tgUserId}`,
-      limit: settings.contactRateLimitPerMin,
-      windowSeconds: 60,
-      now,
-    }),
-    checkAndIncrementRateLimit({
-      db,
-      bucketKey: `contact:hour:${bot.id}:${actor.tgUserId}`,
-      limit: settings.contactRateLimitPerHour,
-      windowSeconds: 3600,
-      now,
-    }),
-  ]);
+  const nowIso = now.toISOString();
+  const mediaGroupId = event.message?.mediaGroupId?.trim() || null;
+  let bypassRateLimit = false;
 
-  if (!minLimit.allowed || !hourLimit.allowed) {
-    const waitSec = !minLimit.allowed
-      ? minLimit.retryAfterSeconds
-      : hourLimit.retryAfterSeconds;
-    await client.sendMessage({
-      chatId: chat.chatId,
-      topicId: chat.topicId,
-      text: `发送过于频繁，请约 ${waitSec} 秒后再试。`,
-      parseMode: null,
-    });
-    return { status: "ignored", purgeSensitiveText: true };
+  if (mediaGroupId) {
+    const mgBucketKey = `contact:mg:${bot.id}:${actor.tgUserId}:${mediaGroupId}`;
+    const existingMg = await db
+      .prepare(
+        `SELECT count FROM rate_limit_buckets
+         WHERE bucket_key = ? AND expires_at > ?
+         LIMIT 1`,
+      )
+      .bind(mgBucketKey, nowIso)
+      .first<{ count: number }>();
+
+    if (existingMg) {
+      if (existingMg.count === 1) {
+        // Album already admitted as 1 logical message unit
+        bypassRateLimit = true;
+      } else {
+        // Album already rejected by rate limit; drop remaining items silently
+        return { status: "ignored", purgeSensitiveText: true };
+      }
+    }
+  }
+
+  if (!bypassRateLimit) {
+    const [minLimit, hourLimit] = await Promise.all([
+      checkAndIncrementRateLimit({
+        db,
+        bucketKey: `contact:min:${bot.id}:${actor.tgUserId}`,
+        limit: settings.contactRateLimitPerMin,
+        windowSeconds: 60,
+        now,
+      }),
+      checkAndIncrementRateLimit({
+        db,
+        bucketKey: `contact:hour:${bot.id}:${actor.tgUserId}`,
+        limit: settings.contactRateLimitPerHour,
+        windowSeconds: 3600,
+        now,
+      }),
+    ]);
+
+    const allowed = minLimit.allowed && hourLimit.allowed;
+    if (mediaGroupId) {
+      const mgBucketKey = `contact:mg:${bot.id}:${actor.tgUserId}:${mediaGroupId}`;
+      const mgExpiresAt = new Date(now.getTime() + 120 * 1000).toISOString();
+      await db
+        .prepare(
+          `INSERT INTO rate_limit_buckets (bucket_key, window_start, count, expires_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(bucket_key) DO UPDATE SET
+             window_start = excluded.window_start,
+             count = excluded.count,
+             expires_at = excluded.expires_at`,
+        )
+        .bind(mgBucketKey, nowIso, allowed ? 1 : 0, mgExpiresAt)
+        .run();
+    }
+
+    if (!allowed) {
+      const waitSec = !minLimit.allowed
+        ? minLimit.retryAfterSeconds
+        : hourLimit.retryAfterSeconds;
+      await client.sendMessage({
+        chatId: chat.chatId,
+        topicId: chat.topicId,
+        text: `发送过于频繁，请约 ${waitSec} 秒后再试。`,
+        parseMode: null,
+      });
+      return { status: "ignored", purgeSensitiveText: true };
+    }
   }
 
   if (!installation.adminPrivateChatId) {

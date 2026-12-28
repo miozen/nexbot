@@ -1120,7 +1120,7 @@ export function registerAdminServicesAndRoutes(
     const sendRes = await client.sendMessage({
       chatId: installRes.installation.adminPrivateChatId,
       text: body.text,
-      parseMode: body.parseMode ?? "HTML",
+      parseMode: body.parseMode === undefined ? "HTML" : body.parseMode,
     });
     if (!sendRes.ok) {
       return jsonErrorResponse(c, 422, "TELEGRAM_API_ERROR", sendRes.description, requestId);

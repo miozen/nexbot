@@ -308,7 +308,14 @@ export async function dispatchRichTelegramMessage(params: {
     const media: InputMediaPhoto[] = fileIds.slice(0, 10).map((fid, idx) => ({
       type: "photo",
       media: fid,
-      ...(idx === 0 && text ? { caption: text, parse_mode: params.parseMode ?? "HTML" } : {}),
+      ...(idx === 0 && text
+        ? {
+            caption: text,
+            ...(params.parseMode !== null
+              ? { parse_mode: params.parseMode ?? "HTML" }
+              : {}),
+          }
+        : {}),
     }));
     const res = await params.client.sendMediaGroup({
       chatId: params.chatId,

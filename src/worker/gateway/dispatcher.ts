@@ -411,7 +411,12 @@ export function createGatewayTargetExecutor(params: {
       });
       if (!emailRes.ok) {
         return {
-          status: emailRes.outcome === "retryable" ? "retry" : "failed",
+          status:
+            emailRes.outcome === "retryable"
+              ? "retry"
+              : emailRes.outcome === "unknown"
+                ? "unknown"
+                : "failed",
           detail: emailRes.description,
         };
       }
