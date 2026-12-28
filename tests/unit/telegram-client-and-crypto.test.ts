@@ -154,4 +154,40 @@ describe("NB-02 Unit: TelegramApiClient Four-State Outcome Classification", () =
       expect(r6.fileIdInvalid).toBe(true);
     }
   });
+
+  it("automatically falls back to plain text once when Telegram rejects HTML entities (e.g. '<3级')", async () => {
+    const seenPayloads: Array<Record<string, unknown>> = [];
+    const transport: TelegramTransport = {
+      async callMethod(_token, _method, body) {
+        const payload = body as Record<string, unknown>;
+        seenPayloads.push({ ...payload });
+        if (payload.parse_mode === "HTML") {
+          return {
+            httpStatus: 400,
+            json: {
+              ok: false,
+              error_code: 400,
+              description: "Bad Request: can't parse entities: Unsupported start tag \"3级\" at byte offset 10",
+            },
+          };
+        }
+        return {
+          httpStatus: 200,
+          json: { ok: true, result: { message_id: 777 } },
+        };
+      },
+    };
+
+    const client = new TelegramApiClient({ botToken: SYNTHETIC_TOKEN, transport });
+    const res = await client.sendMessage({
+      chatId: "100",
+      text: "风力 <3级（微风），无降水预报。",
+    });
+
+    expect(res.ok).toBe(true);
+    expect(seenPayloads.length).toBe(2);
+    expect(seenPayloads[0]?.parse_mode).toBe("HTML");
+    expect(seenPayloads[1]?.parse_mode).toBeUndefined();
+    expect(seenPayloads[1]?.text).toBe("风力 <3级（微风），无降水预报。");
+  });
 });
