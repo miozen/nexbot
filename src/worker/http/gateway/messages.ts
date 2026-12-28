@@ -320,7 +320,9 @@ export function registerGatewayMessageRoutes(
         parseMode:
           t.contentOverride?.parseMode !== undefined
             ? t.contentOverride.parseMode
-            : (body.content?.parseMode ?? "HTML"),
+            : body.content?.parseMode !== undefined
+              ? body.content.parseMode
+              : "HTML",
       });
     }
 

@@ -169,10 +169,46 @@ export class TelegramApiClient {
     }
   }
 
+  private stripParseMode(
+    payload: Record<string, unknown> | FormData,
+  ): { stripped: Record<string, unknown> | FormData; hadParseMode: boolean } {
+    if (payload instanceof FormData) {
+      if (!payload.has("parse_mode")) {
+        return { stripped: payload, hadParseMode: false };
+      }
+      const next = new FormData();
+      payload.forEach((value, key) => {
+        if (key !== "parse_mode") {
+          next.append(key, value);
+        }
+      });
+      return { stripped: next, hadParseMode: true };
+    }
+
+    let hadParseMode = false;
+    const next: Record<string, unknown> = { ...payload };
+    if ("parse_mode" in next && next.parse_mode !== undefined) {
+      delete next.parse_mode;
+      hadParseMode = true;
+    }
+    if (Array.isArray(next.media)) {
+      next.media = next.media.map((item) => {
+        if (item && typeof item === "object" && "parse_mode" in item) {
+          hadParseMode = true;
+          const copy = { ...(item as Record<string, unknown>) };
+          delete copy.parse_mode;
+          return copy;
+        }
+        return item;
+      });
+    }
+    return { stripped: next, hadParseMode };
+  }
+
   private async invoke<T>(
     method: string,
     payload: Record<string, unknown> | FormData,
-    options: { isCreationSend?: boolean } = {},
+    options: { isCreationSend?: boolean; allowPlainTextFallback?: boolean } = {},
   ): Promise<TelegramApiResponse<T>> {
     const res = await this.transport.callMethod(
       this.botToken,
@@ -201,6 +237,21 @@ export class TelegramApiClient {
       [this.botToken],
     );
     const lowerDesc = desc.toLowerCase();
+
+    // Safe plain-text fallback: Telegram rejected HTML/Markdown entities BEFORE sending (zero duplicate risk).
+    if (
+      code === 400 &&
+      lowerDesc.includes("can't parse entities") &&
+      options.allowPlainTextFallback !== false
+    ) {
+      const { stripped, hadParseMode } = this.stripParseMode(payload);
+      if (hadParseMode) {
+        return this.invoke<T>(method, stripped, {
+          ...options,
+          allowPlainTextFallback: false,
+        });
+      }
+    }
 
     // Idempotent edit: Telegram returns 400 "message is not modified" / "TOPIC_NOT_MODIFIED" when identical.
     if (
