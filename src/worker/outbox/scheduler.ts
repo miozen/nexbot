@@ -196,6 +196,13 @@ export async function runScheduledMaintenanceCycle(params: {
 
     // 3. Bounded retention cleanup & unreplied private-message email reminders
     if (params.runKind !== "manual_outbox") {
+      // Dynamically trim Telegram deleteMessages batches when Phase 1/2 was busy
+      // to stay comfortably under Workers Free 50-subrequest limit.
+      const phaseWorkCount =
+        inboundRecovered + jobsSent + jobsRetried + jobsUnknown + jobsDead;
+      const deleteMaxBatches =
+        phaseWorkCount >= 6 ? 2 : phaseWorkCount >= 3 ? 4 : 8;
+
       const settings = await db
         .prepare(
           `SELECT inbound_retention_days, job_retention_days, message_retention_days
@@ -257,6 +264,7 @@ export async function runScheduledMaintenanceCycle(params: {
           db,
           env: params.env,
           transport: params.transport,
+          maxBatches: deleteMaxBatches,
           now,
         }),
         checkAndSendUnrepliedReminders({

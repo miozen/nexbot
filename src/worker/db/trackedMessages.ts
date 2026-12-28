@@ -242,7 +242,27 @@ export async function processDueTrackedMessageDeletions(params: {
       return { id: lr.id, ids };
     });
 
-    const deletableRows = rows.filter((r) => !pinnedMsgIds.has(r.message_id));
+    const pinnedRows: TrackedMessageRow[] = [];
+    const deletableRows: TrackedMessageRow[] = [];
+    for (const r of rows) {
+      if (pinnedMsgIds.has(r.message_id)) {
+        pinnedRows.push(r);
+      } else {
+        deletableRows.push(r);
+      }
+    }
+
+    // Remove pinned messages from tracked_messages so they are not re-scanned on every Cron cycle
+    if (pinnedRows.length > 0) {
+      await params.db.batch(
+        pinnedRows.map((r) =>
+          params.db
+            .prepare(`DELETE FROM tracked_messages WHERE id = ?`)
+            .bind(r.id),
+        ),
+      );
+    }
+
     if (deletableRows.length === 0) continue;
 
     const creds = await resolveBotCredentialsById(params.db, params.env, botId);

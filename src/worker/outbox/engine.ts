@@ -554,8 +554,12 @@ export async function processDeliveryOutbox(params: {
         for (const hook of afterPersistHooks) {
           try {
             await hook();
-          } catch {
-            // Best-effort post-commit hook
+          } catch (err) {
+            const safeMsg = sanitizeSensitiveMessage(
+              err instanceof Error ? err.message : String(err),
+              sensitiveSecrets,
+            );
+            console.error(`[outbox] afterPersist hook failed for job ${job.id}:`, safeMsg);
           }
         }
 

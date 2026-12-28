@@ -341,14 +341,20 @@ export function createDefaultInboundRouter(params: {
             chatId: event.callback.chatId,
             messageId: event.callback.messageId,
             text: syncResp.reply.text,
-            parseMode: syncResp.reply.parseMode ?? "HTML",
+            parseMode:
+              syncResp.reply.parseMode === undefined
+                ? "HTML"
+                : syncResp.reply.parseMode,
           });
         } else {
           await client.sendMessage({
             chatId: event.callback.chatId,
             topicId: event.callback.topicId,
             text: syncResp.reply.text,
-            parseMode: syncResp.reply.parseMode ?? "HTML",
+            parseMode:
+              syncResp.reply.parseMode === undefined
+                ? "HTML"
+                : syncResp.reply.parseMode,
           });
         }
       }
@@ -536,7 +542,10 @@ export function createDefaultInboundRouter(params: {
             chatId: event.chat.chatId,
             topicId: event.chat.topicId,
             text: pushRes.response.reply.text,
-            parseMode: pushRes.response.reply.parseMode ?? "HTML",
+            parseMode:
+              pushRes.response.reply.parseMode === undefined
+                ? "HTML"
+                : pushRes.response.reply.parseMode,
           });
         }
 
@@ -619,7 +628,10 @@ export function createDefaultInboundRouter(params: {
             chatId: event.chat.chatId,
             topicId: event.chat.topicId,
             text: pushRes.response.reply.text,
-            parseMode: pushRes.response.reply.parseMode ?? "HTML",
+            parseMode:
+              pushRes.response.reply.parseMode === undefined
+                ? "HTML"
+                : pushRes.response.reply.parseMode,
           });
         }
 

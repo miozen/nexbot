@@ -9,7 +9,11 @@ export interface EmailSendPayload {
 
 export type EmailSendResult =
   | { ok: true; messageId: string }
-  | { ok: false; outcome: "retryable" | "permanent" | "unconfigured"; description: string };
+  | {
+      ok: false;
+      outcome: "retryable" | "permanent" | "unknown" | "unconfigured";
+      description: string;
+    };
 
 export type EmailTransport = (payload: EmailSendPayload) => Promise<EmailSendResult>;
 
@@ -83,8 +87,8 @@ export function buildRawMimeEmail(params: {
   return `${headers.join("\r\n")}\r\n\r\n${bodyBase64}\r\n`;
 }
 
-function classifyEmailError(err: unknown): {
-  outcome: "retryable" | "permanent";
+export function classifyEmailError(err: unknown): {
+  outcome: "retryable" | "permanent" | "unknown";
   description: string;
 } {
   const msg = err instanceof Error ? err.message : String(err || "Email send failed");
@@ -95,11 +99,23 @@ function classifyEmailError(err: unknown): {
     lower.includes("invalid") ||
     lower.includes("e_recipient") ||
     lower.includes("e_sender") ||
-    lower.includes("bad address")
+    lower.includes("bad address") ||
+    lower.includes("rejected") ||
+    /\b55[0-4]\b/.test(lower)
   ) {
     return { outcome: "permanent", description: msg };
   }
-  return { outcome: "retryable", description: msg };
+  if (
+    lower.includes("rate limit") ||
+    lower.includes("too many") ||
+    lower.includes("temporarily unavailable") ||
+    lower.includes("try again") ||
+    /\b(421|429|450|451|452)\b/.test(lower)
+  ) {
+    return { outcome: "retryable", description: msg };
+  }
+  // Ambiguous / timeout / network errors on a creation-type email send must not blind-retry
+  return { outcome: "unknown", description: msg };
 }
 
 /**

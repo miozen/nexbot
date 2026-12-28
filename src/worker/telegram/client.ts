@@ -500,6 +500,7 @@ export class TelegramApiClient {
     topicId?: string | null;
     fileId: string;
     caption?: string;
+    parseMode?: "HTML" | "MarkdownV2" | null;
     replyToMessageId?: string | null;
   }): Promise<TelegramApiResponse<Message.DocumentMessage>> {
     const body: Record<string, unknown> = {
@@ -508,6 +509,7 @@ export class TelegramApiClient {
     };
     if (params.topicId) body.message_thread_id = Number(params.topicId);
     if (params.caption) body.caption = params.caption;
+    if (params.parseMode) body.parse_mode = params.parseMode;
     if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
     const res = await this.invoke<Message.DocumentMessage>("sendDocument", body, {
       isCreationSend: true,
@@ -557,6 +559,7 @@ export class TelegramApiClient {
     topicId?: string | null;
     fileId: string;
     caption?: string;
+    parseMode?: "HTML" | "MarkdownV2" | null;
     replyToMessageId?: string | null;
   }): Promise<TelegramApiResponse<Message.VoiceMessage>> {
     const body: Record<string, unknown> = {
@@ -565,6 +568,7 @@ export class TelegramApiClient {
     };
     if (params.topicId) body.message_thread_id = Number(params.topicId);
     if (params.caption) body.caption = params.caption;
+    if (params.parseMode) body.parse_mode = params.parseMode;
     if (params.replyToMessageId) body.reply_to_message_id = Number(params.replyToMessageId);
     const res = await this.invoke<Message.VoiceMessage>("sendVoice", body, {
       isCreationSend: true,
