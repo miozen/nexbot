@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  renderSafeTelegramHtml,
+  stripTelegramHtmlToPlainText,
+} from "../../shared/telegramHtml";
 import { apiRequest } from "../api/client";
 import { formatLocalDateTime } from "../utils/format";
 import ContactsView from "./ContactsView.vue";
@@ -438,7 +442,7 @@ onBeforeUnmount(() => {
                 <span v-else-if="conv.isBlocked" class="badge badge-err">已拉黑</span>
               </div>
               <div class="msg-conv-preview">
-                {{ conv.lastMessagePreview || conv.subtitle || "暂无消息摘要" }}
+                {{ stripTelegramHtmlToPlainText(conv.lastMessagePreview) || conv.subtitle || "暂无消息摘要" }}
               </div>
             </div>
           </button>
@@ -500,7 +504,8 @@ onBeforeUnmount(() => {
                   <span>· {{ formatLocalDateTime(msg.createdAt) }}</span>
                 </div>
                 <div class="msg-bubble">
-                  <div v-if="msg.bodyText" class="msg-text">{{ msg.bodyText }}</div>
+                  <!-- eslint-disable-next-line vue/no-v-html -->
+                  <div v-if="msg.bodyText" class="msg-text" v-html="renderSafeTelegramHtml(msg.bodyText)"></div>
                   <div v-if="msg.mediaMeta.length > 0" class="msg-media-tags">
                     <span
                       v-for="(m, idx) in msg.mediaMeta"

@@ -1,3 +1,4 @@
+import { stripTelegramHtmlToPlainText } from "../../shared/telegramHtml";
 import { sendCloudflareEmail, type EmailTransport } from "../email/client";
 import type { WorkerBindings } from "../env";
 import { readSystemSettings } from "./installation";
@@ -147,7 +148,7 @@ function mapConversationRow(row: ConversationRow): ConversationRecord {
 }
 
 function buildPreview(text: string, mediaMeta: Array<{ kind: string }>): string {
-  const clean = text.replace(/\s+/g, " ").trim();
+  const clean = stripTelegramHtmlToPlainText(text).replace(/\s+/g, " ").trim();
   if (clean) return clean.slice(0, 120);
   if (mediaMeta.length > 0) {
     const kind = mediaMeta[0]?.kind ?? "media";
