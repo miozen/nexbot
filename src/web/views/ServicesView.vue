@@ -413,7 +413,7 @@ onMounted(() => {
 
           <label v-if="kind === 'http'" class="field">
             <span>应用回调地址（可选）</span>
-            <input v-model="endpoint" placeholder="仅发通知可留空；需要收消息或按钮回调时填写（末尾不加 /inbound）" />
+            <input v-model="endpoint" placeholder="例如 https://业务域名/api/v1/nexbot（仅发通知可留空）" />
           </label>
 
           <div>

@@ -16,7 +16,9 @@ NexBot 作为统一的 Telegram 消息网关，负责：
 1. **发消息给 Telegram（出站）**：业务系统调用 `POST https://<nexbot-host>/api/gw/v1/messages/dispatch`
 2. **收来自 Telegram 的消息或按钮点击（入站）**：NexBot 向业务系统推送 `POST <endpointUrl>/inbound`
 
-> **重要提醒**：在 NexBot 后台「应用」填写 **应用回调地址（Endpoint URL）** 时，**不要在末尾加 `/inbound`**。NexBot 推流时会自动拼接 `/inbound`（例如填写 `https://nexsub.example.com/api/v1/nexbot`，实际请求地址为 `https://nexsub.example.com/api/v1/nexbot/inbound`）。
+> **统一入站约定**：全系列业务（NexSub / NexPOS 等）统一将入站接口挂载在 **`POST /api/v1/nexbot/inbound`**。
+> - **HTTP 模式**：在 NexBot 后台填写 `https://<业务域名>/api/v1/nexbot`（NexBot 会自动拼接 `/inbound`；若不慎带上 `/inbound` 也会自动去重，不会拼出 `/inbound/inbound`）。
+> - **Cloudflare Service Binding（Worker 直连）模式**：NexBot 自动请求 `POST https://service.internal/api/v1/nexbot/inbound`，与 HTTP 模式完全对齐，切换零改动。
 
 ---
 
@@ -220,12 +222,12 @@ export async function verifyNexBotSignature(params: {
 - **典型场景**：本地收银系统定时将数据同步到 Cloudflare（D1 / KV / Worker）；管理员在 Telegram 指定私聊话题或群内输入关键词（如商品名、条码、会员手机号尾号），NexBot 将消息转发给 NexPOS Worker，Worker 查询 Cloudflare 同步数据后直接返回结果。
 - **后台配置**：
   1. 应用标识：`nexpos`
-  2. 回调地址：`https://<你的NexPOS-Worker域名>/api/nexbot`（NexBot 会推送至 `.../api/nexbot/inbound`）
+  2. 回调地址：`https://<你的NexPOS-Worker域名>/api/v1/nexbot`（NexBot 会推送至 `.../api/v1/nexbot/inbound`；若使用 Service Binding 直连，同样请求 `/api/v1/nexbot/inbound`）
   3. 用途绑定：`nexpos.query` → 选择你的「NexPOS 收银查询」私聊话题（权限默认 `仅管理员`）
 - **NexPOS Worker 入站处理示例**：
 
 ```ts
-// POST /api/nexbot/inbound
+// POST /api/v1/nexbot/inbound
 export async function handleNexPosInbound(request: Request, env: Env): Promise<Response> {
   const rawBody = await request.text();
   const valid = await verifyNexBotSignature({

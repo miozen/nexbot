@@ -227,10 +227,10 @@ export async function dispatchInboundEventToService(params: {
       | Fetcher
       | undefined;
     if (binding && typeof binding.fetch === "function") {
-      targetUrl = "https://service.internal/inbound";
+      targetUrl = "https://service.internal/api/v1/nexbot/inbound";
       fetcher = (input, init) => binding.fetch(input, init);
     } else if (params.serviceFetch) {
-      targetUrl = `https://${service.bindingName}.internal/inbound`;
+      targetUrl = `https://${service.bindingName}.internal/api/v1/nexbot/inbound`;
       fetcher = params.serviceFetch;
     } else {
       return {
@@ -240,7 +240,10 @@ export async function dispatchInboundEventToService(params: {
       };
     }
   } else if (service.endpointUrl) {
-    targetUrl = `${service.endpointUrl.replace(/\/+$/, "")}/inbound`;
+    const normalizedEndpoint = service.endpointUrl.trim().replace(/\/+$/, "");
+    targetUrl = normalizedEndpoint.endsWith("/inbound")
+      ? normalizedEndpoint
+      : `${normalizedEndpoint}/inbound`;
     fetcher = params.serviceFetch ?? ((input, init) => fetch(input, init));
   } else {
     return {
