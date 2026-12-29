@@ -813,8 +813,8 @@ async function saveBasicConfig(): Promise<void> {
           </label>
 
           <label v-if="editKind === 'http'" class="field">
-            <span>应用回调地址（可选，末尾不要加 /inbound）</span>
-            <input v-model="editEndpoint" placeholder="仅发通知可留空；需要收消息或按钮回调时填写" />
+            <span>应用回调地址（可选，统一格式 https://业务域名/api/v1/nexbot）</span>
+            <input v-model="editEndpoint" placeholder="例如 https://业务域名/api/v1/nexbot（仅发通知可留空）" />
           </label>
 
           <label v-if="editKind === 'service_binding'" class="field">

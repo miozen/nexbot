@@ -156,7 +156,10 @@ Headers：`Idempotency-Key: <unique_key>`（必填，同一服务内唯一；重
 
 ## 4. 入站事件与回调推送协议（NexBot → 业务服务）
 
-### 4.1 标准化入站事件结构（`POST <service.endpoint>/inbound`）
+### 4.1 标准化入站事件结构（统一 `POST /api/v1/nexbot/inbound`）
+
+- HTTP 模式：`POST <service.endpoint>/inbound`（统一推荐 `endpointUrl` 填写 `https://<业务域名>/api/v1/nexbot`；若末尾已带 `/inbound` 网关自动兼容不重复拼接）。
+- Service Binding 模式：统一调用 `POST https://service.internal/api/v1/nexbot/inbound`。
 
 ```json
 {
